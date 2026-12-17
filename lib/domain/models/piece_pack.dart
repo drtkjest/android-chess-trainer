@@ -15,6 +15,9 @@ enum PiecePackSource {
 
   /// Custom `.svg` or `.png` pieces stored in a local folder on the device.
   localDirectory,
+
+  /// Custom pieces served over HTTP by the Trainer's LAN host to a Student app.
+  networkHost,
 }
 
 @immutable
@@ -24,6 +27,7 @@ class PiecePack {
     required this.name,
     required this.source,
     this.directoryPath,
+    this.hostBaseUrl,
     this.fileExtension = 'svg',
   });
 
@@ -31,9 +35,22 @@ class PiecePack {
   final String name;
   final PiecePackSource source;
 
-  /// Directory containing `wK.svg`..`bP.svg` (or `.png`) when [source] is [PiecePackSource.localDirectory].
+  /// Directory containing `wK..bP` when [source] is [PiecePackSource.localDirectory].
   final String? directoryPath;
+
+  /// Base URL like `http://192.168.1.10:8080` when [source] is [PiecePackSource.networkHost].
+  final String? hostBaseUrl;
+
   final String fileExtension;
+
+  bool get isBuiltIn =>
+      source == PiecePackSource.builtInClassic ||
+      source == PiecePackSource.builtInContrast;
+
+  static const List<String> allPieceCodes = [
+    'wK', 'wQ', 'wR', 'wB', 'wN', 'wP',
+    'bK', 'bQ', 'bR', 'bB', 'bN', 'bP',
+  ];
 
   /// Standard piece code (`wK`, `bN`, `wP`, etc.).
   static String pieceCode(Piece piece) {
@@ -47,6 +64,31 @@ class PiecePack {
       Role.pawn => 'P',
     };
     return '$sidePrefix$roleCode';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'source': source.name,
+        if (directoryPath != null) 'directoryPath': directoryPath,
+        'fileExtension': fileExtension,
+      };
+
+  static PiecePack? fromJson(Map<String, dynamic> json) {
+    final id = json['id'] as String?;
+    final name = json['name'] as String?;
+    if (id == null || name == null) return null;
+    final source = PiecePackSource.values.firstWhere(
+      (s) => s.name == json['source'],
+      orElse: () => PiecePackSource.localDirectory,
+    );
+    return PiecePack(
+      id: id,
+      name: name,
+      source: source,
+      directoryPath: json['directoryPath'] as String?,
+      fileExtension: json['fileExtension'] as String? ?? 'svg',
+    );
   }
 
   static const classic = PiecePack(

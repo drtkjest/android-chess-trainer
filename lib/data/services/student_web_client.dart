@@ -727,7 +727,7 @@ class StudentWebClient {
       box.style.top = `${row * 12.5}%`;
 
       const img = document.createElement('img');
-      img.src = `/pieces/${code}.svg?pack=${packParam}`;
+      img.src = `/pieces/${code}?pack=${packParam}`;
       img.alt = code;
       box.appendChild(img);
 
@@ -952,7 +952,7 @@ class StudentWebClient {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'promo-btn';
-      btn.innerHTML = `<img src="/pieces/${r.code}.svg?pack=${packParam}" alt="${r.key}" />`;
+      btn.innerHTML = `<img src="/pieces/${r.code}?pack=${packParam}" alt="${r.key}" />`;
       btn.addEventListener('click', () => {
         promoModal.classList.remove('open');
         if (pendingPromo) {
@@ -1008,7 +1008,7 @@ class StudentWebClient {
           selectedSquare = pointerDownSq;
           dragOrigin = pointerDownSq;
           const packParam = encodeURIComponent(state.piecePackId || 'classic');
-          dragGhostImg.src = `/pieces/${code}.svg?pack=${packParam}`;
+          dragGhostImg.src = `/pieces/${code}?pack=${packParam}`;
           dragGhost.style.display = 'block';
           render();
         }

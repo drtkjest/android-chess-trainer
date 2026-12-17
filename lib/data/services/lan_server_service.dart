@@ -4,7 +4,9 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-/// Represents an incoming action sent by a connected student browser.
+import 'lan_discovery_service.dart';
+
+/// Represents an incoming action sent by a connected student (browser or Android app).
 class StudentClientMessage {
   const StudentClientMessage({
     required this.type,
@@ -13,6 +15,17 @@ class StudentClientMessage {
 
   final String type;
   final Map<String, dynamic> payload;
+}
+
+/// Binary image payload served for a chess piece (SVG or PNG).
+class PieceAssetResponse {
+  const PieceAssetResponse({
+    required this.bytes,
+    required this.contentType,
+  });
+
+  final List<int> bytes;
+  final ContentType contentType;
 }
 
 /// Describes an active network address where the LAN server is reachable.
@@ -33,21 +46,26 @@ class LanEndpoint {
 /// Embedded HTTP + WebSocket server running directly inside the Android host app.
 ///
 /// Serves the self-contained offline Student Web Client on `GET /`,
-/// piece SVGs on `GET /pieces/<code>.svg`, and real-time sync over `GET /ws`.
+/// piece assets (SVG or PNG) on `GET /pieces/<code>`, real-time sync over `GET /ws`,
+/// and announces its presence via UDP broadcast for 1-tap Android auto-discovery.
 class LanServerService {
   LanServerService({
     required this.htmlBuilder,
-    required this.pieceSvgProvider,
+    required this.pieceAssetProvider,
     required this.statePayloadProvider,
+    required this.modeProvider,
     required this.onClientMessage,
     required this.onClientCountChanged,
   });
 
   final String Function() htmlBuilder;
-  final String? Function(String pieceCode) pieceSvgProvider;
+  final PieceAssetResponse? Function(String pieceCode) pieceAssetProvider;
   final Map<String, dynamic> Function() statePayloadProvider;
+  final String Function() modeProvider;
   final void Function(StudentClientMessage message) onClientMessage;
   final void Function(int connectedClients) onClientCountChanged;
+
+  final LanDiscoveryService _discovery = LanDiscoveryService();
 
   HttpServer? _server;
   final Set<WebSocket> _clients = {};
@@ -61,7 +79,8 @@ class LanServerService {
       _endpoints.isNotEmpty ? _endpoints.first : null;
 
   /// Starts the HTTP + WebSocket server on [preferredPort] (falling back to any
-  /// free OS port if busy) and discovers local Wi-Fi / Hotspot IPv4 addresses.
+  /// free OS port if busy), discovers local Wi-Fi / Hotspot IPv4 addresses,
+  /// and starts the UDP LAN discovery beacon.
   Future<List<LanEndpoint>> start({int preferredPort = 8080}) async {
     if (_server != null) {
       _endpoints = await discoverLanEndpoints(_server!.port);
@@ -96,11 +115,14 @@ class LanServerService {
       },
     );
 
+    await _discovery.startBeacon(
+      serverPort: server.port,
+      modeProvider: modeProvider,
+    );
+
     return _endpoints;
   }
 
-  /// Refreshes the list of available Wi-Fi / Hotspot IPv4 endpoints (useful if
-  /// the trainer toggles Wi-Fi or turns on Mobile Hotspot after starting).
   Future<List<LanEndpoint>> refreshEndpoints() async {
     if (_server == null) return const [];
     _endpoints = await discoverLanEndpoints(_server!.port);
@@ -132,8 +154,10 @@ class LanServerService {
     }
   }
 
-  /// Stops the server and cleanly closes all connected student WebSockets.
+  /// Stops the server, UDP beacon, and cleanly closes all student WebSockets.
   Future<void> stop() async {
+    await _discovery.stopBeacon();
+
     final sockets = List<WebSocket>.from(_clients);
     _clients.clear();
     onClientCountChanged(0);
@@ -175,15 +199,18 @@ class LanServerService {
       return;
     }
 
-    if (path.startsWith('/pieces/') && path.endsWith('.svg')) {
-      final code = path.substring('/pieces/'.length, path.length - 4);
-      final svg = pieceSvgProvider(code);
-      if (svg != null) {
+    if (path.startsWith('/pieces/')) {
+      var code = path.substring('/pieces/'.length);
+      if (code.endsWith('.svg') || code.endsWith('.png')) {
+        code = code.substring(0, code.length - 4);
+      }
+      final asset = pieceAssetProvider(code);
+      if (asset != null) {
         request.response
           ..statusCode = HttpStatus.ok
-          ..headers.contentType = ContentType('image', 'svg+xml', charset: 'utf-8')
+          ..headers.contentType = asset.contentType
           ..headers.set('Cache-Control', 'no-cache')
-          ..write(svg);
+          ..add(asset.bytes);
         await request.response.close();
         return;
       }
@@ -208,7 +235,6 @@ class LanServerService {
     _clients.add(socket);
     onClientCountChanged(_clients.length);
 
-    // Send initial full board state right away.
     try {
       final initial = jsonEncode({'type': 'state', ...statePayloadProvider()});
       socket.add(initial);
@@ -275,14 +301,12 @@ class LanServerService {
   }
 
   static int _interfaceScore(String name, String ip) {
-    // Exclude cellular data, VPN tunnels, and virtual dummy interfaces.
     const ignoredPrefixes = ['rmnet', 'ccmni', 'tun', 'tap', 'ppp', 'dummy', 'p2p'];
     for (final prefix in ignoredPrefixes) {
       if (name.startsWith(prefix)) return -1;
     }
 
     int score = 0;
-    // Prefer Wi-Fi and Android Mobile Hotspot interfaces.
     if (name.contains('wlan') ||
         name.contains('wi-fi') ||
         name.contains('wifi') ||

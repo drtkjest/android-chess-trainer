@@ -1,12 +1,18 @@
+import 'dart:convert';
+import 'dart:io' as io;
+
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../../../data/repositories/piece_pack_repository.dart';
+import '../../../../data/repositories/training_practice_repository.dart';
 import '../../../../data/services/lan_server_service.dart';
 import '../../../../data/services/student_web_client.dart';
 import '../../../../domain/models/board_annotations.dart';
 import '../../../../domain/models/piece_pack.dart';
 import '../../../../domain/models/session_snapshot.dart';
 import '../../../../domain/models/trainer_mode.dart';
+import '../../../../domain/models/training_practice.dart';
 import '../../../../domain/services/chess_rules_service.dart';
 import '../../../core/pieces/classic_piece_svgs.dart';
 
@@ -20,17 +26,27 @@ enum MoveAttemptOutcome {
 
 /// Manages all state for the Chess Trainer screen (Match & Practice modes,
 /// replay history vs real undo, non-overlapping arrows, marks, editor,
-/// and embedded LAN WebSocket synchronization with the student browser).
+/// saved training practices, custom piece packs, and embedded LAN WebSocket sync).
 class TrainerViewModel extends ChangeNotifier {
   TrainerViewModel({
     ChessRulesService rulesService = const ChessRulesService(),
+    TrainingPracticeRepository? practiceRepository,
+    PiecePackRepository? piecePackRepository,
     SessionMode initialMode = SessionMode.match,
+    bool autoLoadStorage = true,
   })  : _rules = rulesService,
+        _practiceRepo = practiceRepository ?? TrainingPracticeRepository(),
+        _piecePackRepo = piecePackRepository ?? PiecePackRepository(),
         _sessionMode = initialMode {
     _initSession(initialMode, notify: false);
+    if (autoLoadStorage) {
+      loadPersistedData();
+    }
   }
 
   final ChessRulesService _rules;
+  final TrainingPracticeRepository _practiceRepo;
+  final PiecePackRepository _piecePackRepo;
 
   SessionMode _sessionMode;
   ToolMode _toolMode = ToolMode.move;
@@ -50,6 +66,8 @@ class TrainerViewModel extends ChangeNotifier {
   Piece? _selectedEditorPiece = Piece.whiteQueen;
 
   PiecePack _piecePack = PiecePack.classic;
+  List<PiecePack> _customPiecePacks = const [];
+  List<TrainingPractice> _savedPractices = const [];
 
   // --- Embedded LAN Server state ---
   LanServerService? _lanServer;
@@ -57,6 +75,7 @@ class TrainerViewModel extends ChangeNotifier {
   List<LanEndpoint> _serverEndpoints = const [];
   LanEndpoint? _selectedEndpoint;
   String? _serverError;
+  bool _disposed = false;
 
   // --- Getters ---
 
@@ -92,6 +111,18 @@ class TrainerViewModel extends ChangeNotifier {
   Piece? get selectedEditorPiece => _selectedEditorPiece;
   PiecePack get piecePack => _piecePack;
 
+  List<PiecePack> get allPiecePacks => [
+        ...PiecePack.builtInPacks,
+        ..._customPiecePacks,
+      ];
+
+  List<TrainingPractice> practicesByCategory(TrainingCategory category) {
+    final saved = _savedPractices.where((p) => p.category == category);
+    final builtIn = TrainingPractice.builtInPractices
+        .where((p) => p.category == category);
+    return [...saved, ...builtIn];
+  }
+
   Set<Square> get legalDestinations {
     if (_selectedSquare == null ||
         _toolMode != ToolMode.move ||
@@ -101,11 +132,113 @@ class TrainerViewModel extends ChangeNotifier {
     return _rules.legalDestinationsFor(currentSnapshot, _selectedSquare!);
   }
 
-  /// Notifies local Flutter listeners AND broadcasts the latest board/annotations
-  /// state to any connected student browsers over WebSocket.
+  /// Loads user-saved practices and imported custom piece packs from device storage.
+  Future<void> loadPersistedData() async {
+    try {
+      final practices = await _practiceRepo.loadSaved();
+      final packs = await _piecePackRepo.loadCustomPacks();
+      if (_disposed) return;
+      _savedPractices = practices;
+      _customPiecePacks = packs;
+      notifyListeners();
+    } catch (_) {}
+  }
+
   void _emitAndSync() {
+    if (_disposed) return;
     notifyListeners();
     _lanServer?.broadcastState();
+  }
+
+  // --- Training Practices (Маты и Задачи) ---
+
+  void loadTrainingPractice(TrainingPractice practice) {
+    _sessionMode = SessionMode.practice;
+    _studentSide = StudentSide.both;
+    _selectedSquare = null;
+    _annotations = practice.annotations;
+
+    final snapshot =
+        _rules.buildSnapshotFromBoard(practice.board, practice.turn);
+    _history = [snapshot];
+    _viewIndex = 0;
+    // Start in Move tool so trainer & student can immediately play/solve it.
+    _toolMode = ToolMode.move;
+    _emitAndSync();
+  }
+
+  Future<TrainingPractice> saveCurrentAsPractice({
+    required String title,
+    required TrainingCategory category,
+    String description = '',
+    bool includeAnnotations = true,
+  }) async {
+    final snap = currentSnapshot;
+    final practice = TrainingPractice(
+      id: 'user_${DateTime.now().millisecondsSinceEpoch}',
+      title: title.trim(),
+      description: description.trim(),
+      category: category,
+      boardFen: snap.board.fen,
+      turn: snap.turn,
+      isBuiltIn: false,
+      annotations: includeAnnotations ? _annotations : const BoardAnnotations(),
+    );
+
+    _savedPractices = [practice, ..._savedPractices];
+    notifyListeners();
+    await _practiceRepo.saveAll(_savedPractices);
+    return practice;
+  }
+
+  Future<void> deleteSavedPractice(String id) async {
+    _savedPractices = _savedPractices.where((p) => p.id != id).toList();
+    notifyListeners();
+    await _practiceRepo.saveAll(_savedPractices);
+  }
+
+  // --- Custom Piece Packs ---
+
+  Future<PiecePackImportResult> importPiecePackFromZip({
+    required Uint8List zipBytes,
+    required String name,
+  }) async {
+    final result = await _piecePackRepo.importFromZipBytes(
+      zipBytes: zipBytes,
+      packName: name,
+    );
+    if (result.pack != null) {
+      _customPiecePacks = [..._customPiecePacks, result.pack!];
+      _piecePack = result.pack!;
+      _emitAndSync();
+    }
+    return result;
+  }
+
+  Future<PiecePackImportResult> importPiecePackFromFiles({
+    required List<({String name, Uint8List bytes})> files,
+    required String name,
+  }) async {
+    final result = await _piecePackRepo.importFromFiles(
+      files: files,
+      packName: name,
+    );
+    if (result.pack != null) {
+      _customPiecePacks = [..._customPiecePacks, result.pack!];
+      _piecePack = result.pack!;
+      _emitAndSync();
+    }
+    return result;
+  }
+
+  Future<void> deleteCustomPiecePack(String packId) async {
+    await _piecePackRepo.deleteCustomPack(packId);
+    _customPiecePacks =
+        _customPiecePacks.where((p) => p.id != packId).toList();
+    if (_piecePack.id == packId) {
+      _piecePack = PiecePack.classic;
+    }
+    _emitAndSync();
   }
 
   // --- LAN Server lifecycle ---
@@ -115,12 +248,13 @@ class TrainerViewModel extends ChangeNotifier {
     try {
       _lanServer ??= LanServerService(
         htmlBuilder: StudentWebClient.buildHtml,
-        pieceSvgProvider: _providePieceSvg,
+        pieceAssetProvider: _providePieceAsset,
         statePayloadProvider: toSyncPayload,
+        modeProvider: () => _sessionMode.name,
         onClientMessage: _handleStudentMessage,
         onClientCountChanged: (count) {
           _connectedStudentsCount = count;
-          notifyListeners();
+          if (!_disposed) notifyListeners();
         },
       );
 
@@ -168,15 +302,34 @@ class TrainerViewModel extends ChangeNotifier {
     _emitAndSync();
   }
 
-  String? _providePieceSvg(String pieceCode) {
-    const validCodes = {
-      'wK', 'wQ', 'wR', 'wB', 'wN', 'wP',
-      'bK', 'bQ', 'bR', 'bB', 'bN', 'bP',
-    };
-    if (!validCodes.contains(pieceCode)) return null;
-    return BuiltInPieceSvgs.svgFor(
+  PieceAssetResponse? _providePieceAsset(String pieceCode) {
+    if (!PiecePack.allPieceCodes.contains(pieceCode)) return null;
+
+    if (_piecePack.source == PiecePackSource.localDirectory &&
+        !kIsWeb &&
+        _piecePack.directoryPath != null) {
+      final sep = io.Platform.pathSeparator;
+      final file = io.File(
+        '${_piecePack.directoryPath}$sep$pieceCode.${_piecePack.fileExtension}',
+      );
+      if (file.existsSync()) {
+        final isPng = _piecePack.fileExtension.toLowerCase() == 'png';
+        return PieceAssetResponse(
+          bytes: file.readAsBytesSync(),
+          contentType: isPng
+              ? io.ContentType('image', 'png')
+              : io.ContentType('image', 'svg+xml', charset: 'utf-8'),
+        );
+      }
+    }
+
+    final svg = BuiltInPieceSvgs.svgFor(
       pieceCode,
       highContrast: _piecePack.source == PiecePackSource.builtInContrast,
+    );
+    return PieceAssetResponse(
+      bytes: utf8.encode(svg),
+      contentType: io.ContentType('image', 'svg+xml', charset: 'utf-8'),
     );
   }
 
@@ -200,7 +353,6 @@ class TrainerViewModel extends ChangeNotifier {
     final piece = currentSnapshot.board.pieceAt(from);
     if (piece == null) return;
 
-    // Enforce assigned student side.
     if (_studentSide == StudentSide.white && piece.color != Side.white) return;
     if (_studentSide == StudentSide.black && piece.color != Side.black) return;
 
@@ -555,8 +707,6 @@ class TrainerViewModel extends ChangeNotifier {
     final snap = currentSnapshot;
     final checkedKing = snap.isCheck ? snap.board.kingOf(snap.turn) : null;
 
-    // Precompute legal destinations for all pieces so the lightweight student
-    // browser gets identical rules (both full chess and kingless practice drills).
     final legalMovesMap = <String, List<String>>{};
     if (!isViewingHistory) {
       for (final (sq, _) in snap.board.pieces) {
@@ -571,6 +721,7 @@ class TrainerViewModel extends ChangeNotifier {
       'mode': _sessionMode.name,
       'studentSide': _studentSide.name,
       'piecePackId': _piecePack.id,
+      'piecePackExt': _piecePack.fileExtension,
       'snapshot': {
         ...snap.toJson(),
         if (checkedKing != null) 'checkedKing': checkedKing.name,
@@ -587,6 +738,7 @@ class TrainerViewModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _lanServer?.stop();
     super.dispose();
   }

@@ -1,18 +1,22 @@
 import 'package:dartchess/dartchess.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../domain/models/piece_pack.dart';
 import '../../../../domain/models/session_snapshot.dart';
 import '../../../../domain/models/trainer_mode.dart';
+import '../../../../domain/models/training_practice.dart';
 import '../../../core/pieces/piece_widget.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../practices/views/training_practices_page.dart';
 import '../view_models/trainer_view_model.dart';
 import 'widgets/chess_board_widget.dart';
 import 'widgets/history_bar.dart';
 import 'widgets/lan_session_sheet.dart';
 import 'widgets/tool_panel.dart';
 
-/// Main screen for the Chess Trainer app supporting both Match and Practice modes.
+/// Main screen for the Chess Trainer app supporting Match, Practice,
+/// Training Practices (Checkmates & Puzzles), custom piece packs, and LAN sync.
 class TrainerScreen extends StatefulWidget {
   const TrainerScreen({super.key, required this.viewModel});
 
@@ -100,6 +104,211 @@ class _TrainerScreenState extends State<TrainerScreen> {
       );
   }
 
+  void _openTrainingPracticesPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TrainingPracticesPage(
+          viewModel: vm,
+          onSaveCurrentRequested: _showSavePracticeDialog,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showSavePracticeDialog() async {
+    final titleCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    TrainingCategory selectedCategory = TrainingCategory.puzzles;
+    bool includeAnnotations = !vm.annotations.isEmpty;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              backgroundColor: AppTheme.surfaceBg,
+              title: const Text(
+                'Сохранить позицию',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SegmentedButton<TrainingCategory>(
+                      showSelectedIcon: false,
+                      style: ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                        textStyle: WidgetStateProperty.all(
+                          const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      segments: const [
+                        ButtonSegment(
+                          value: TrainingCategory.checkmates,
+                          label: Text('Маты'),
+                        ),
+                        ButtonSegment(
+                          value: TrainingCategory.puzzles,
+                          label: Text('Задачи'),
+                        ),
+                      ],
+                      selected: {selectedCategory},
+                      onSelectionChanged: (s) =>
+                          setDialogState(() => selectedCategory = s.first),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: titleCtrl,
+                      autofocus: true,
+                      decoration: InputDecoration(
+                        labelText: 'Название',
+                        hintText: 'Например: Вилка конём',
+                        filled: true,
+                        fillColor: AppTheme.surfaceElevated,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: descCtrl,
+                      maxLines: 2,
+                      decoration: InputDecoration(
+                        labelText: 'Подсказка / описание (необязательно)',
+                        filled: true,
+                        fillColor: AppTheme.surfaceElevated,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                    if (!vm.annotations.isEmpty) ...[
+                      const SizedBox(height: 6),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: const Text(
+                          'Сохранить стрелки и отметки',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                        value: includeAnnotations,
+                        onChanged: (v) =>
+                            setDialogState(() => includeAnnotations = v ?? true),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('Отмена'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    if (titleCtrl.text.trim().isEmpty) return;
+                    Navigator.of(dialogContext).pop(true);
+                  },
+                  child: const Text('Сохранить'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (saved == true && titleCtrl.text.trim().isNotEmpty) {
+      await vm.saveCurrentAsPractice(
+        title: titleCtrl.text.trim(),
+        description: descCtrl.text.trim(),
+        category: selectedCategory,
+        includeAnnotations: includeAnnotations,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Сохранено в раздел «${selectedCategory.label}»',
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    }
+
+    titleCtrl.dispose();
+    descCtrl.dispose();
+  }
+
+  Future<void> _importPiecePackFromZip() async {
+    final picked = await FilePicker.pickFile(
+      dialogTitle: 'Выберите ZIP-архив с фигурами (wK..bP)',
+      type: FileType.custom,
+      allowedExtensions: const ['zip'],
+    );
+    if (picked == null) return;
+
+    final bytes = await picked.readAsBytes();
+    final defaultName =
+        picked.name.replaceAll(RegExp(r'\.zip$', caseSensitive: false), '');
+    final result = await vm.importPiecePackFromZip(
+      zipBytes: bytes,
+      name: defaultName,
+    );
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.pack != null
+              ? 'Набор «${result.pack!.name}» установлен!'
+              : (result.error ?? 'Ошибка импорта'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _importPiecePackFromFiles() async {
+    final picked = await FilePicker.pickFiles(
+      dialogTitle: 'Выберите 12 файлов фигур (wK..bP в .svg или .png)',
+      type: FileType.custom,
+      allowedExtensions: const ['svg', 'png'],
+    );
+    if (picked.isEmpty) return;
+
+    final fileList = <({String name, Uint8List bytes})>[];
+    for (final pf in picked) {
+      final bytes = await pf.readAsBytes();
+      fileList.add((name: pf.name, bytes: bytes));
+    }
+
+    final result = await vm.importPiecePackFromFiles(
+      files: fileList,
+      name: 'Мой набор (${DateTime.now().hour}:${DateTime.now().minute.toString().padLeft(2, '0')})',
+    );
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.pack != null
+              ? 'Набор «${result.pack!.name}» установлен!'
+              : (result.error ?? 'Ошибка импорта'),
+        ),
+      ),
+    );
+  }
+
   void _openLanSheet() {
     showModalBottomSheet<void>(
       context: context,
@@ -115,6 +324,7 @@ class _TrainerScreenState extends State<TrainerScreen> {
   void _openSettingsSheet() {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AppTheme.surfaceBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
@@ -123,8 +333,9 @@ class _TrainerScreenState extends State<TrainerScreen> {
         return ListenableBuilder(
           listenable: vm,
           builder: (context, _) {
+            final packs = vm.allPiecePacks;
             return SafeArea(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -143,61 +354,93 @@ class _TrainerScreenState extends State<TrainerScreen> {
                       style: TextStyle(fontSize: 13, color: Colors.white70),
                     ),
                     const SizedBox(height: 8),
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
-                        for (final pack in PiecePack.builtInPacks) ...[
-                          Expanded(
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(10),
-                              onTap: () => vm.setPiecePack(pack),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
-                                  horizontal: 10,
-                                ),
-                                decoration: BoxDecoration(
+                        for (final pack in packs)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () => vm.setPiecePack(pack),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 8,
+                                horizontal: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: vm.piecePack.id == pack.id
+                                    ? AppTheme.accent.withValues(alpha: 0.22)
+                                    : AppTheme.surfaceElevated,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
                                   color: vm.piecePack.id == pack.id
-                                      ? AppTheme.accent.withValues(alpha: 0.22)
-                                      : AppTheme.surfaceElevated,
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: vm.piecePack.id == pack.id
-                                        ? AppTheme.accent
-                                        : Colors.white12,
-                                  ),
+                                      ? AppTheme.accent
+                                      : Colors.white12,
                                 ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    SizedBox(
-                                      width: 28,
-                                      height: 28,
-                                      child: ChessPieceWidget(
-                                        piece: Piece.whiteKnight,
-                                        pack: pack,
-                                      ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SizedBox(
+                                    width: 26,
+                                    height: 26,
+                                    child: ChessPieceWidget(
+                                      piece: Piece.whiteKnight,
+                                      pack: pack,
                                     ),
-                                    const SizedBox(width: 8),
-                                    Flexible(
-                                      child: Text(
-                                        pack.name,
-                                        style: const TextStyle(fontSize: 12),
-                                        overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Text(
+                                    pack.name,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  if (!pack.isBuiltIn) ...[
+                                    const SizedBox(width: 4),
+                                    GestureDetector(
+                                      onTap: () =>
+                                          vm.deleteCustomPiecePack(pack.id),
+                                      child: const Icon(
+                                        Icons.close_rounded,
+                                        size: 16,
+                                        color: Colors.redAccent,
                                       ),
                                     ),
                                   ],
-                                ),
+                                ],
                               ),
                             ),
                           ),
-                          if (pack != PiecePack.builtInPacks.last)
-                            const SizedBox(width: 8),
-                        ],
                       ],
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _importPiecePackFromZip,
+                            icon: const Icon(Icons.folder_zip_rounded, size: 17),
+                            label: const Text(
+                              'Импорт .zip',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _importPiecePackFromFiles,
+                            icon: const Icon(Icons.image_search_rounded, size: 17),
+                            label: const Text(
+                              '12 файлов (.svg/.png)',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
                     const Text(
-                      'Поддерживаются кастомные наборы .svg и .png формата wK..bP (импорт с телефона добавим в следующем этапе).',
+                      'Стандартные имена: wK, wQ, wR, wB, wN, wP, bK..bP. Выбранный набор автоматически передаётся ученику.',
                       style: TextStyle(fontSize: 11, color: Colors.white54),
                     ),
                     const Divider(height: 24, color: Colors.white12),
@@ -245,25 +488,25 @@ class _TrainerScreenState extends State<TrainerScreen> {
         final snap = vm.currentSnapshot;
         return Scaffold(
           appBar: AppBar(
-            titleSpacing: 12,
+            titleSpacing: 10,
             title: SegmentedButton<SessionMode>(
               showSelectedIcon: false,
               style: ButtonStyle(
                 visualDensity: VisualDensity.compact,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 textStyle: WidgetStateProperty.all(
-                  const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                 ),
               ),
               segments: const [
                 ButtonSegment(
                   value: SessionMode.match,
-                  icon: Icon(Icons.sports_esports_rounded, size: 16),
+                  icon: Icon(Icons.sports_esports_rounded, size: 15),
                   label: Text('Партия'),
                 ),
                 ButtonSegment(
                   value: SessionMode.practice,
-                  icon: Icon(Icons.school_rounded, size: 16),
+                  icon: Icon(Icons.school_rounded, size: 15),
                   label: Text('Практика'),
                 ),
               ],
@@ -271,6 +514,11 @@ class _TrainerScreenState extends State<TrainerScreen> {
               onSelectionChanged: (set) => vm.switchSessionMode(set.first),
             ),
             actions: [
+              IconButton(
+                tooltip: 'Учебные практики (Маты и Задачи)',
+                icon: const Icon(Icons.menu_book_rounded),
+                onPressed: _openTrainingPracticesPage,
+              ),
               Padding(
                 padding: const EdgeInsets.only(right: 2),
                 child: InkWell(
@@ -278,7 +526,7 @@ class _TrainerScreenState extends State<TrainerScreen> {
                   onTap: _openLanSheet,
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
+                      horizontal: 8,
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
@@ -478,7 +726,9 @@ class _TrainerScreenState extends State<TrainerScreen> {
             height: 12,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: snap.turn == Side.white ? Colors.white : const Color(0xFF222222),
+              color: snap.turn == Side.white
+                  ? Colors.white
+                  : const Color(0xFF222222),
               border: Border.all(color: Colors.white54, width: 1.5),
             ),
           ),
