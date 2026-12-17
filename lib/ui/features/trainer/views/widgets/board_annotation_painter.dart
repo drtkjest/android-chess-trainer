@@ -19,8 +19,8 @@ Rect squareRect(Square square, double squareSize, Side orientation) {
   return Rect.fromLTWH(col * squareSize, row * squareSize, squareSize, squareSize);
 }
 
-/// Paints translucent square fills (green/red) underneath the chess pieces
-/// so pieces remain crisp and easy to read.
+/// Paints translucent square fills (green, red, blue, purple) underneath
+/// the chess pieces so pieces remain crisp and easy to read.
 class SquareFillPainter extends CustomPainter {
   const SquareFillPainter({
     required this.marks,
@@ -39,14 +39,39 @@ class SquareFillPainter extends CustomPainter {
       final fill = entry.value.fill;
       if (fill == null) continue;
 
-      final color = switch (fill) {
-        SquareMarkType.greenFill => const Color(0x732ECC71),
-        SquareMarkType.redFill => const Color(0x78E74C3C),
-        _ => Colors.transparent,
+      final (fillColor, borderColor) = switch (fill) {
+        // Bright mint-emerald so it stays clearly visible even on dark-green squares.
+        SquareMarkType.greenFill => (
+            const Color(0x881CE88A),
+            const Color(0xB30FA960),
+          ),
+        SquareMarkType.redFill => (
+            const Color(0x80EF4444),
+            const Color(0xB3C62828),
+          ),
+        SquareMarkType.blueFill => (
+            const Color(0x803B82F6),
+            const Color(0xB31D4ED8),
+          ),
+        SquareMarkType.purpleFill => (
+            const Color(0x80A855F7),
+            const Color(0xB37E22CE),
+          ),
+        _ => (Colors.transparent, Colors.transparent),
       };
 
       final rect = squareRect(entry.key, sqSize, orientation);
-      canvas.drawRect(rect, Paint()..color = color);
+      canvas.drawRect(rect, Paint()..color = fillColor);
+
+      // Subtle inner border boosts contrast against matching board squares.
+      final insetRect = rect.deflate(1.2);
+      canvas.drawRect(
+        insetRect,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0,
+      );
     }
   }
 
@@ -56,7 +81,7 @@ class SquareFillPainter extends CustomPainter {
 }
 
 /// Paints symbols (dark-gray cross `×`, circle `○`) and non-overlapping
-/// multi-color arrows above the chess pieces.
+/// multi-color arrows (including L-shaped knight arrows) above the pieces.
 class BoardOverlayPainter extends CustomPainter {
   const BoardOverlayPainter({
     required this.annotations,
@@ -84,30 +109,44 @@ class BoardOverlayPainter extends CustomPainter {
       }
     }
 
-    // 2. Collect arrows to draw (committed + optional live drag preview).
+    // 2. Collect arrows to draw (committed + live drag preview).
     final allArrows = [
       ...annotations.arrows,
-      if (previewArrow != null &&
-          !annotations.arrows.any((a) => a.sameVector(previewArrow!)))
-        previewArrow!,
+      ?previewArrow,
     ];
 
-    // 3. Draw arrows with automatic lateral offset to prevent overlaps
-    //    between opposite arrows (A→B & B→A) and collinear overlapping arrows.
+    // 3. Draw arrows (L-shaped for knight moves, straight with non-overlapping
+    //    offsets for all other vectors).
     for (int i = 0; i < allArrows.length; i++) {
       final arrow = allArrows[i];
-      final isPreview = previewArrow != null &&
-          identical(arrow, previewArrow) &&
-          !annotations.arrows.contains(arrow);
+      final isPreview = previewArrow != null && identical(arrow, previewArrow);
 
-      final lateralShift = _computeLateralOffset(arrow, i, allArrows, sqSize);
-      _drawArrow(
-        canvas,
-        arrow,
-        sqSize,
-        lateralShift: lateralShift,
-        opacity: isPreview ? 0.58 : 0.88,
-      );
+      // If preview is hovering over an existing vector with same bend, hide duplicate preview.
+      if (isPreview &&
+          annotations.arrows.any((a) =>
+              a.sameVector(arrow) && a.resolvedElbow == arrow.resolvedElbow)) {
+        continue;
+      }
+
+      final elbow = arrow.resolvedElbow;
+      if (elbow != null) {
+        _drawLShapedArrow(
+          canvas,
+          arrow,
+          elbow,
+          sqSize,
+          opacity: isPreview ? 0.62 : 0.90,
+        );
+      } else {
+        final lateralShift = _computeLateralOffset(arrow, i, allArrows, sqSize);
+        _drawStraightArrow(
+          canvas,
+          arrow,
+          sqSize,
+          lateralShift: lateralShift,
+          opacity: isPreview ? 0.60 : 0.88,
+        );
+      }
     }
   }
 
@@ -117,20 +156,20 @@ class BoardOverlayPainter extends CustomPainter {
     List<BoardArrow> allArrows,
     double sqSize,
   ) {
-    // Opposite arrow pair (e.g. e2→e4 and e4→e2): shift each arrow to its right side.
-    final hasOpposite = allArrows.any((other) => other.isOppositeOf(arrow));
+    final hasOpposite = allArrows.any(
+      (other) => other.resolvedElbow == null && other.isOppositeOf(arrow),
+    );
     if (hasOpposite) {
       return sqSize * 0.13;
     }
 
-    // Collinear same-direction overlap (e.g. e2→e4 and e2→e6 on the same ray):
-    // give the second arrow a gentle offset so neither hides the other.
     final dx1 = arrow.to.file.value - arrow.from.file.value;
     final dy1 = arrow.to.rank.value - arrow.from.rank.value;
 
     int overlapOrder = 0;
     for (int j = 0; j < index; j++) {
       final other = allArrows[j];
+      if (other.resolvedElbow != null) continue;
       if (_areCollinearOverlapping(arrow, other, dx1, dy1)) {
         overlapOrder++;
       }
@@ -152,16 +191,12 @@ class BoardOverlayPainter extends CustomPainter {
   ) {
     final dx2 = b.to.file.value - b.from.file.value;
     final dy2 = b.to.rank.value - b.from.rank.value;
-
-    // Cross product == 0 means parallel directions.
     if (dx1 * dy2 - dy1 * dx2 != 0) return false;
 
-    // Check b.from lies on the same infinite line as a.
     final rx = b.from.file.value - a.from.file.value;
     final ry = b.from.rank.value - a.from.rank.value;
     if (dx1 * ry - dy1 * rx != 0) return false;
 
-    // Check bounding-box projection overlap along primary axis.
     if (dx1 != 0) {
       final aMin = math.min(a.from.file.value, a.to.file.value);
       final aMax = math.max(a.from.file.value, a.to.file.value);
@@ -177,7 +212,90 @@ class BoardOverlayPainter extends CustomPainter {
     }
   }
 
-  void _drawArrow(
+  /// Draws a clean L-shaped arrow (`from -> elbow -> to`) with a rounded 90° corner
+  /// and crisp triangular arrowhead.
+  void _drawLShapedArrow(
+    Canvas canvas,
+    BoardArrow arrow,
+    Square elbowSquare,
+    double sqSize, {
+    required double opacity,
+  }) {
+    final p0 = squareCenter(arrow.from, sqSize, orientation);
+    final corner = squareCenter(elbowSquare, sqSize, orientation);
+    final p2 = squareCenter(arrow.to, sqSize, orientation);
+
+    final seg1 = corner - p0;
+    final seg2 = p2 - corner;
+    if (seg1.distance < 1 || seg2.distance < 1) return;
+
+    final dir1 = seg1 / seg1.distance;
+    final dir2 = seg2 / seg2.distance;
+    final perp2 = Offset(-dir2.dy, dir2.dx);
+
+    final start = p0 + dir1 * (sqSize * 0.16);
+    final tip = p2 - dir2 * (sqSize * 0.10);
+
+    final headLength = sqSize * 0.36;
+    final headHalfWidth = sqSize * 0.24;
+    final shaftWidth = sqSize * 0.19;
+    final shaftEnd = tip - dir2 * (headLength * 0.85);
+
+    // Rounded corner control points around the elbow.
+    final cornerRadius = math.min(
+      sqSize * 0.24,
+      math.min((corner - start).distance * 0.45, (shaftEnd - corner).distance * 0.45),
+    );
+    final beforeCorner = corner - dir1 * cornerRadius;
+    final afterCorner = corner + dir2 * cornerRadius;
+
+    final shaftPath = Path()
+      ..moveTo(start.dx, start.dy)
+      ..lineTo(beforeCorner.dx, beforeCorner.dy)
+      ..quadraticBezierTo(corner.dx, corner.dy, afterCorner.dx, afterCorner.dy)
+      ..lineTo(shaftEnd.dx, shaftEnd.dy);
+
+    final headBase = tip - dir2 * headLength;
+    final headPath = Path()
+      ..moveTo(tip.dx, tip.dy)
+      ..lineTo(headBase.dx + perp2.dx * headHalfWidth,
+          headBase.dy + perp2.dy * headHalfWidth)
+      ..lineTo(headBase.dx - perp2.dx * headHalfWidth,
+          headBase.dy - perp2.dy * headHalfWidth)
+      ..close();
+
+    // Draw dark halo behind the shaft + head for crisp separation.
+    final haloShaft = Paint()
+      ..color = Colors.black.withValues(alpha: opacity * 0.42)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = shaftWidth + 3.5
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final haloHead = Paint()
+      ..color = Colors.black.withValues(alpha: opacity * 0.42)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.5
+      ..strokeJoin = StrokeJoin.round;
+
+    final colorShaft = Paint()
+      ..color = arrow.color.color.withValues(alpha: opacity)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = shaftWidth
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final colorHead = Paint()
+      ..color = arrow.color.color.withValues(alpha: opacity)
+      ..style = PaintingStyle.fill;
+
+    canvas.drawPath(shaftPath, haloShaft);
+    canvas.drawPath(headPath, haloHead);
+    canvas.drawPath(shaftPath, colorShaft);
+    canvas.drawPath(headPath, colorHead);
+  }
+
+  void _drawStraightArrow(
     Canvas canvas,
     BoardArrow arrow,
     double sqSize, {
@@ -191,11 +309,9 @@ class BoardOverlayPainter extends CustomPainter {
     if (length < 1) return;
 
     final dir = delta / length;
-    // Unit perpendicular pointing to the right of the arrow direction.
     final perp = Offset(-dir.dy, dir.dx);
     final shift = perp * lateralShift;
 
-    // Slight inset from square centers so arrow doesn't obscure piece center completely.
     final start = rawStart + dir * (sqSize * 0.16) + shift;
     final tip = rawEnd - dir * (sqSize * 0.10) + shift;
 
@@ -205,16 +321,21 @@ class BoardOverlayPainter extends CustomPainter {
     final shaftEnd = tip - dir * headLength;
 
     final path = Path()
-      ..moveTo(start.dx + perp.dx * shaftHalfWidth, start.dy + perp.dy * shaftHalfWidth)
-      ..lineTo(shaftEnd.dx + perp.dx * shaftHalfWidth, shaftEnd.dy + perp.dy * shaftHalfWidth)
-      ..lineTo(shaftEnd.dx + perp.dx * headHalfWidth, shaftEnd.dy + perp.dy * headHalfWidth)
+      ..moveTo(start.dx + perp.dx * shaftHalfWidth,
+          start.dy + perp.dy * shaftHalfWidth)
+      ..lineTo(shaftEnd.dx + perp.dx * shaftHalfWidth,
+          shaftEnd.dy + perp.dy * shaftHalfWidth)
+      ..lineTo(shaftEnd.dx + perp.dx * headHalfWidth,
+          shaftEnd.dy + perp.dy * headHalfWidth)
       ..lineTo(tip.dx, tip.dy)
-      ..lineTo(shaftEnd.dx - perp.dx * headHalfWidth, shaftEnd.dy - perp.dy * headHalfWidth)
-      ..lineTo(shaftEnd.dx - perp.dx * shaftHalfWidth, shaftEnd.dy - perp.dy * shaftHalfWidth)
-      ..lineTo(start.dx - perp.dx * shaftHalfWidth, start.dy - perp.dy * shaftHalfWidth)
+      ..lineTo(shaftEnd.dx - perp.dx * headHalfWidth,
+          shaftEnd.dy - perp.dy * headHalfWidth)
+      ..lineTo(shaftEnd.dx - perp.dx * shaftHalfWidth,
+          shaftEnd.dy - perp.dy * shaftHalfWidth)
+      ..lineTo(start.dx - perp.dx * shaftHalfWidth,
+          start.dy - perp.dy * shaftHalfWidth)
       ..close();
 
-    // Subtle halo outline keeps overlapping/crossing arrows crisp and distinct.
     final outlinePaint = Paint()
       ..color = Colors.black.withValues(alpha: opacity * 0.45)
       ..style = PaintingStyle.stroke
@@ -242,7 +363,7 @@ class BoardOverlayPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
 
     final crossPaint = Paint()
-      ..color = const Color(0xE63A3F47) // Dark gray
+      ..color = const Color(0xE63A3F47)
       ..strokeWidth = sqSize * 0.105
       ..strokeCap = StrokeCap.round;
 
@@ -262,7 +383,7 @@ class BoardOverlayPainter extends CustomPainter {
       ..strokeWidth = sqSize * 0.14;
 
     final circlePaint = Paint()
-      ..color = const Color(0xE63A3F47) // Dark gray
+      ..color = const Color(0xE63A3F47)
       ..style = PaintingStyle.stroke
       ..strokeWidth = sqSize * 0.095;
 

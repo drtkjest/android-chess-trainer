@@ -10,10 +10,12 @@ import '../../../../core/theme/app_theme.dart';
 import 'board_annotation_painter.dart';
 
 /// Interactive 8x8 chess board supporting:
+/// - Scroll-safe pointer handling (never hijacked by vertical page scrolling)
 /// - Tap and drag-and-drop piece movement
-/// - Live arrow drawing with non-overlapping rendering
-/// - Tap-to-mark (dark-gray cross, circle, translucent green/red fill)
+/// - Live arrow drawing including trajectory-aware L-shaped knight arrows
+/// - Tap-to-mark (dark-gray cross, circle, translucent green/red/blue/purple fill)
 /// - Practice board editing (tap to place/erase, drag to reposition or discard)
+/// - Calm burgundy check highlight and fallen-king checkmate badge
 class ChessBoardWidget extends StatefulWidget {
   const ChessBoardWidget({
     super.key,
@@ -33,6 +35,7 @@ class ChessBoardWidget extends StatefulWidget {
     required this.onTapMarkSquare,
     required this.onTapEditSquare,
     required this.onDragEditPiece,
+    this.onBoardInteractionChanged,
   });
 
   final SessionSnapshot snapshot;
@@ -48,18 +51,25 @@ class ChessBoardWidget extends StatefulWidget {
 
   final void Function(Square square) onTapMoveSquare;
   final void Function(Square from, Square to) onDragMove;
-  final void Function(Square from, Square to) onDrawArrow;
+  final void Function(Square from, Square to, {Square? via}) onDrawArrow;
   final void Function(Square square) onTapMarkSquare;
   final void Function(Square square) onTapEditSquare;
   final void Function(Square from, Square? to) onDragEditPiece;
+  final ValueChanged<bool>? onBoardInteractionChanged;
 
   @override
   State<ChessBoardWidget> createState() => _ChessBoardWidgetState();
 }
 
 class _ChessBoardWidgetState extends State<ChessBoardWidget> {
+  int? _activePointerId;
+  Offset? _pointerDownPos;
+  Square? _pointerDownSquare;
+  bool _hasDragged = false;
+
   Square? _arrowStart;
   Square? _arrowHover;
+  final List<Square> _arrowVisitedSquares = [];
 
   Square? _dragOrigin;
   Piece? _dragPiece;
@@ -81,114 +91,191 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
     return Square.fromCoords(File(file), Rank(rank));
   }
 
-  void _handleTapUp(TapUpDetails details, double boardSize) {
-    final sq = _offsetToSquare(details.localPosition, boardSize);
-    if (sq == null) return;
-
-    switch (widget.toolMode) {
-      case ToolMode.move:
-        widget.onTapMoveSquare(sq);
-      case ToolMode.mark:
-        widget.onTapMarkSquare(sq);
-      case ToolMode.edit:
-        widget.onTapEditSquare(sq);
-      case ToolMode.arrow:
-        // Arrows are created by dragging from one square to another.
-        break;
+  /// Determines which corner square the trainer's finger traced for a knight
+  /// jump (1×2 or 2×1), so the L-arrow bends naturally in the traced direction.
+  Square? _detectKnightElbow(Square from, Square to) {
+    final df = (to.file.value - from.file.value).abs();
+    final dr = (to.rank.value - from.rank.value).abs();
+    if (!((df == 1 && dr == 2) || (df == 2 && dr == 1))) {
+      return null;
     }
+
+    final verticalCorner = Square.fromCoords(from.file, to.rank);
+    final horizontalCorner = Square.fromCoords(to.file, from.rank);
+
+    // 1. Direct pass through either corner square (prefer the most recently visited).
+    for (int i = _arrowVisitedSquares.length - 1; i >= 0; i--) {
+      final sq = _arrowVisitedSquares[i];
+      if (sq == verticalCorner) return verticalCorner;
+      if (sq == horizontalCorner) return horizontalCorner;
+    }
+
+    // 2. Check initial orthogonal step from `from` (vertical vs horizontal).
+    for (final sq in _arrowVisitedSquares) {
+      if (sq == from || sq == to) continue;
+      if (sq.file == from.file && sq.rank != from.rank) {
+        return verticalCorner;
+      }
+      if (sq.rank == from.rank && sq.file != from.file) {
+        return horizontalCorner;
+      }
+    }
+
+    // 3. Fallback for direct diagonal drag: longer leg first.
+    return dr > df ? verticalCorner : horizontalCorner;
   }
 
-  void _handlePanStart(DragStartDetails details, double boardSize) {
-    final sq = _offsetToSquare(details.localPosition, boardSize);
+  void _handlePointerDown(PointerDownEvent event, double boardSize) {
+    if (_activePointerId != null) return;
+    final sq = _offsetToSquare(event.localPosition, boardSize);
     if (sq == null) return;
+
+    _activePointerId = event.pointer;
+    _pointerDownPos = event.localPosition;
+    _pointerDownSquare = sq;
+    _hasDragged = false;
+    _arrowVisitedSquares.clear();
+
+    widget.onBoardInteractionChanged?.call(true);
 
     if (widget.toolMode == ToolMode.arrow) {
       setState(() {
         _arrowStart = sq;
         _arrowHover = sq;
+        _arrowVisitedSquares.add(sq);
       });
-      return;
-    }
-
-    if (widget.toolMode == ToolMode.move && !widget.isViewingHistory) {
-      final piece = widget.snapshot.board.pieceAt(sq);
-      if (piece != null) {
-        widget.onTapMoveSquare(sq);
-        setState(() {
-          _dragOrigin = sq;
-          _dragPiece = piece;
-          _dragPosition = details.localPosition;
-        });
-      }
-      return;
-    }
-
-    if (widget.toolMode == ToolMode.edit) {
-      final piece = widget.snapshot.board.pieceAt(sq);
-      if (piece != null) {
-        setState(() {
-          _dragOrigin = sq;
-          _dragPiece = piece;
-          _dragPosition = details.localPosition;
-        });
-      }
     }
   }
 
-  void _handlePanUpdate(DragUpdateDetails details, double boardSize) {
+  void _handlePointerMove(PointerMoveEvent event, double boardSize) {
+    if (event.pointer != _activePointerId || _pointerDownPos == null) return;
+
+    final sqSize = boardSize / 8;
+    final movedDistance = (event.localPosition - _pointerDownPos!).distance;
+    final currentSq = _offsetToSquare(event.localPosition, boardSize);
+
+    if (!_hasDragged && movedDistance >= sqSize * 0.16) {
+      _hasDragged = true;
+
+      if (widget.toolMode == ToolMode.move &&
+          !widget.isViewingHistory &&
+          _pointerDownSquare != null) {
+        final origin = _pointerDownSquare!;
+        final piece = widget.snapshot.board.pieceAt(origin);
+        if (piece != null) {
+          if (widget.selectedSquare != origin) {
+            widget.onTapMoveSquare(origin);
+          }
+          setState(() {
+            _dragOrigin = origin;
+            _dragPiece = piece;
+            _dragPosition = event.localPosition;
+          });
+          return;
+        }
+      } else if (widget.toolMode == ToolMode.edit &&
+          _pointerDownSquare != null) {
+        final origin = _pointerDownSquare!;
+        final piece = widget.snapshot.board.pieceAt(origin);
+        if (piece != null) {
+          setState(() {
+            _dragOrigin = origin;
+            _dragPiece = piece;
+            _dragPosition = event.localPosition;
+          });
+          return;
+        }
+      }
+    }
+
     if (widget.toolMode == ToolMode.arrow && _arrowStart != null) {
-      final hover = _offsetToSquare(details.localPosition, boardSize);
-      if (hover != null && hover != _arrowHover) {
-        setState(() => _arrowHover = hover);
+      if (currentSq != null && currentSq != _arrowHover) {
+        setState(() {
+          _arrowHover = currentSq;
+          if (_arrowVisitedSquares.isEmpty ||
+              _arrowVisitedSquares.last != currentSq) {
+            _arrowVisitedSquares.add(currentSq);
+          }
+        });
       }
       return;
     }
 
     if (_dragOrigin != null) {
-      setState(() => _dragPosition = details.localPosition);
+      setState(() => _dragPosition = event.localPosition);
     }
   }
 
-  void _handlePanEnd(DragEndDetails details, double boardSize) {
+  void _handlePointerUp(PointerUpEvent event, double boardSize) {
+    if (event.pointer != _activePointerId) return;
+
+    final startSquare = _pointerDownSquare;
+    final wasDrag = _hasDragged;
+    final dropSquare = _offsetToSquare(event.localPosition, boardSize);
+
+    final arrowStart = _arrowStart;
+    final arrowEnd = _arrowHover;
+    final knightElbow = (arrowStart != null &&
+            arrowEnd != null &&
+            arrowStart != arrowEnd)
+        ? _detectKnightElbow(arrowStart, arrowEnd)
+        : null;
+
+    final dragOrigin = _dragOrigin;
+
+    _resetPointerState();
+
     if (widget.toolMode == ToolMode.arrow) {
-      final start = _arrowStart;
-      final end = _arrowHover;
-      setState(() {
-        _arrowStart = null;
-        _arrowHover = null;
-      });
-      if (start != null && end != null && start != end) {
-        widget.onDrawArrow(start, end);
+      if (arrowStart != null && arrowEnd != null && arrowStart != arrowEnd) {
+        widget.onDrawArrow(arrowStart, arrowEnd, via: knightElbow);
       }
       return;
     }
 
-    if (_dragOrigin != null) {
-      final origin = _dragOrigin!;
-      final dropPos = _dragPosition;
-      setState(() {
-        _dragOrigin = null;
-        _dragPiece = null;
-        _dragPosition = null;
-      });
+    if (!wasDrag || (dragOrigin == null && dropSquare == startSquare)) {
+      if (startSquare != null) {
+        switch (widget.toolMode) {
+          case ToolMode.move:
+            widget.onTapMoveSquare(startSquare);
+          case ToolMode.mark:
+            widget.onTapMarkSquare(startSquare);
+          case ToolMode.edit:
+            widget.onTapEditSquare(startSquare);
+          case ToolMode.arrow:
+            break;
+        }
+      }
+      return;
+    }
 
-      final target = dropPos != null ? _offsetToSquare(dropPos, boardSize) : null;
+    if (dragOrigin != null) {
       if (widget.toolMode == ToolMode.move) {
-        if (target != null && target != origin) {
-          widget.onDragMove(origin, target);
+        if (dropSquare != null && dropSquare != dragOrigin) {
+          widget.onDragMove(dragOrigin, dropSquare);
         }
       } else if (widget.toolMode == ToolMode.edit) {
-        if (target != origin) {
-          widget.onDragEditPiece(origin, target);
+        if (dropSquare != dragOrigin) {
+          widget.onDragEditPiece(dragOrigin, dropSquare);
         }
       }
     }
   }
 
-  void _handlePanCancel() {
+  void _handlePointerCancel(PointerCancelEvent event) {
+    if (event.pointer != _activePointerId) return;
+    _resetPointerState();
+  }
+
+  void _resetPointerState() {
+    widget.onBoardInteractionChanged?.call(false);
     setState(() {
+      _activePointerId = null;
+      _pointerDownPos = null;
+      _pointerDownSquare = null;
+      _hasDragged = false;
       _arrowStart = null;
       _arrowHover = null;
+      _arrowVisitedSquares.clear();
       _dragOrigin = null;
       _dragPiece = null;
       _dragPosition = null;
@@ -207,6 +294,8 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
           final checkedKingSquare = widget.snapshot.isCheck
               ? widget.snapshot.board.kingOf(widget.snapshot.turn)
               : null;
+          final matedKingSquare =
+              widget.snapshot.isCheckmate ? checkedKingSquare : null;
 
           final previewArrow = (_arrowStart != null &&
                   _arrowHover != null &&
@@ -215,28 +304,28 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
                   from: _arrowStart!,
                   to: _arrowHover!,
                   color: widget.activeArrowColor,
+                  via: _detectKnightElbow(_arrowStart!, _arrowHover!),
                 )
               : null;
 
           return ClipRRect(
             borderRadius: BorderRadius.circular(10),
-            child: GestureDetector(
+            child: Listener(
               behavior: HitTestBehavior.opaque,
-              onTapUp: (d) => _handleTapUp(d, boardSize),
-              onPanStart: (d) => _handlePanStart(d, boardSize),
-              onPanUpdate: (d) => _handlePanUpdate(d, boardSize),
-              onPanEnd: (d) => _handlePanEnd(d, boardSize),
-              onPanCancel: _handlePanCancel,
+              onPointerDown: (e) => _handlePointerDown(e, boardSize),
+              onPointerMove: (e) => _handlePointerMove(e, boardSize),
+              onPointerUp: (e) => _handlePointerUp(e, boardSize),
+              onPointerCancel: _handlePointerCancel,
               child: SizedBox(
                 width: boardSize,
                 height: boardSize,
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    // Layer 1: 8x8 board squares + coordinates + highlights.
+                    // Layer 1: 8x8 board squares + coordinates + calm burgundy check tint.
                     _buildSquaresGrid(sqSize, checkedKingSquare),
 
-                    // Layer 2: Translucent red/green square fills underneath pieces.
+                    // Layer 2: Translucent square fills underneath pieces.
                     IgnorePointer(
                       child: CustomPaint(
                         size: Size.square(boardSize),
@@ -247,15 +336,15 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
                       ),
                     ),
 
-                    // Layer 3: Chess pieces.
-                    _buildPiecesLayer(sqSize),
+                    // Layer 3: Chess pieces (with fallen king + # badge on checkmate).
+                    _buildPiecesLayer(sqSize, matedKingSquare),
 
                     // Layer 4: Legal move hints (dots & capture rings).
                     if (widget.showLegalMoveHints &&
                         widget.legalDestinations.isNotEmpty)
                       _buildMoveHintsLayer(sqSize),
 
-                    // Layer 5: Symbols (×, ○) and non-overlapping arrows on top.
+                    // Layer 5: Symbols (×, ○) and arrows on top.
                     IgnorePointer(
                       child: CustomPaint(
                         size: Size.square(boardSize),
@@ -267,7 +356,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
                       ),
                     ),
 
-                    // Layer 6: Floating dragged piece under the user's finger.
+                    // Layer 6: Floating dragged piece under the finger.
                     if (_dragPiece != null && _dragPosition != null)
                       Positioned(
                         left: _dragPosition!.dx - sqSize * 0.6,
@@ -313,27 +402,27 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
               bg = isLight ? AppTheme.lastMoveLight : AppTheme.lastMoveDark;
             }
 
-            final coordColor =
-                isLight ? AppTheme.darkSquare : AppTheme.lightSquare;
+            final coordColor = isCheckedKing
+                ? Colors.white70
+                : (isLight ? AppTheme.darkSquare : AppTheme.lightSquare);
 
             return Container(
               width: sqSize,
               height: sqSize,
-              decoration: BoxDecoration(
-                color: bg,
-                gradient: isCheckedKing
-                    ? const RadialGradient(
-                        colors: [
-                          Color(0xFFE53935),
-                          Color(0xBBCC0000),
-                          Color(0x00CC0000),
-                        ],
-                        stops: [0.0, 0.55, 1.0],
-                      )
-                    : null,
-              ),
+              color: bg,
               child: Stack(
                 children: [
+                  if (isCheckedKing)
+                    Container(
+                      decoration: BoxDecoration(
+                        // Calm burgundy highlight layered over the square color (no black background).
+                        color: const Color(0xA67F1D2C),
+                        border: Border.all(
+                          color: const Color(0xCC9F1239),
+                          width: 2.0,
+                        ),
+                      ),
+                    ),
                   if (isSelected)
                     Container(color: AppTheme.selectedSquare),
                   if (col == 0)
@@ -373,25 +462,75 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
     );
   }
 
-  Widget _buildPiecesLayer(double sqSize) {
+  Widget _buildPiecesLayer(double sqSize, Square? matedKingSquare) {
     final children = <Widget>[];
     for (final (square, piece) in widget.snapshot.board.pieces) {
       if (square == _dragOrigin) continue;
 
       final rect = squareRect(square, sqSize, widget.orientation);
+      final isMatedKing = square == matedKingSquare;
+
+      Widget pieceWidget = Padding(
+        padding: EdgeInsets.all(sqSize * 0.05),
+        child: ChessPieceWidget(
+          piece: piece,
+          pack: widget.piecePack,
+        ),
+      );
+
+      if (isMatedKing) {
+        // Classic fallen-king checkmate gesture + crisp `#` mate sticker badge.
+        pieceWidget = Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Transform.translate(
+              offset: Offset(sqSize * 0.04, sqSize * 0.08),
+              child: Transform.rotate(
+                angle: 1.15, // ~66 degrees tipped over
+                child: pieceWidget,
+              ),
+            ),
+            Positioned(
+              top: 2,
+              right: 2,
+              child: Container(
+                width: sqSize * 0.36,
+                height: sqSize * 0.36,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF8E1B2B),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 1.5),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x55000000),
+                      blurRadius: 3,
+                      offset: Offset(0, 1),
+                    ),
+                  ],
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  '#',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: sqSize * 0.22,
+                    fontWeight: FontWeight.w900,
+                    height: 1.0,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      }
+
       children.add(
         Positioned(
           left: rect.left,
           top: rect.top,
           width: sqSize,
           height: sqSize,
-          child: Padding(
-            padding: EdgeInsets.all(sqSize * 0.05),
-            child: ChessPieceWidget(
-              piece: piece,
-              pack: widget.piecePack,
-            ),
-          ),
+          child: pieceWidget,
         ),
       );
     }

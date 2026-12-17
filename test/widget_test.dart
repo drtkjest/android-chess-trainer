@@ -94,6 +94,29 @@ void main() {
       expect(vm.annotations.arrows.length, 2);
     });
 
+    test('knight arrows resolve L-shaped elbows and blue/purple fills work', () {
+      final vm = TrainerViewModel();
+
+      // Default knight arrow resolves longer leg first (b1 -> b3 -> c3).
+      vm.toggleArrow(Square.b1, Square.c3);
+      expect(vm.annotations.arrows.single.isKnightJump, isTrue);
+      expect(vm.annotations.arrows.single.resolvedElbow, Square.b3);
+
+      // Explicit elbow via c1 replaces the bend without stacking.
+      vm.toggleArrow(Square.b1, Square.c3, via: Square.c1);
+      expect(vm.annotations.arrows.length, 1);
+      expect(vm.annotations.arrows.single.resolvedElbow, Square.c1);
+
+      // New blue and purple fill marks.
+      vm.setActiveMarkType(SquareMarkType.blueFill);
+      vm.toggleMark(Square.e4);
+      expect(vm.annotations.marks[Square.e4]?.fill, SquareMarkType.blueFill);
+
+      vm.setActiveMarkType(SquareMarkType.purpleFill);
+      vm.toggleMark(Square.e4);
+      expect(vm.annotations.marks[Square.e4]?.fill, SquareMarkType.purpleFill);
+    });
+
     test('square marks allow combining fill and symbol and toggling cleanly', () {
       final vm = TrainerViewModel();
 

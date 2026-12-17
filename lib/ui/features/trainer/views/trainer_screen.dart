@@ -23,6 +23,7 @@ class TrainerScreen extends StatefulWidget {
 
 class _TrainerScreenState extends State<TrainerScreen> {
   TrainerViewModel get vm => widget.viewModel;
+  bool _isTouchingBoard = false;
 
   Future<void> _handleTapMove(Square square) async {
     final (outcome, from, to) = vm.tapSquareForMove(square);
@@ -266,6 +267,9 @@ class _TrainerScreenState extends State<TrainerScreen> {
           ),
           body: SafeArea(
             child: SingleChildScrollView(
+              physics: _isTouchingBoard
+                  ? const NeverScrollableScrollPhysics()
+                  : const ClampingScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
               child: Center(
                 child: ConstrainedBox(
@@ -292,6 +296,11 @@ class _TrainerScreenState extends State<TrainerScreen> {
                         onTapMarkSquare: vm.toggleMark,
                         onTapEditSquare: vm.applyEditorTap,
                         onDragEditPiece: vm.movePieceFreely,
+                        onBoardInteractionChanged: (active) {
+                          if (_isTouchingBoard != active) {
+                            setState(() => _isTouchingBoard = active);
+                          }
+                        },
                       ),
                       const SizedBox(height: 10),
                       HistoryBar(
@@ -345,36 +354,61 @@ class _TrainerScreenState extends State<TrainerScreen> {
   }
 
   Widget _buildStatusBar(SessionSnapshot snap) {
-    final String statusText;
-    Color badgeColor = AppTheme.surfaceElevated;
+    final List<InlineSpan> statusSpans;
 
     if (snap.isCheckmate) {
       final winner = snap.turn == Side.white ? 'Чёрные' : 'Белые';
-      statusText = 'Мат! Победили $winner';
-      badgeColor = Colors.redAccent.withValues(alpha: 0.35);
+      statusSpans = [
+        const TextSpan(
+          text: 'Мат!',
+          style: TextStyle(
+            color: Color(0xFFFF5252),
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        TextSpan(text: ' Победили $winner'),
+      ];
     } else if (snap.isStalemate) {
-      statusText = 'Пат — ничья';
-      badgeColor = Colors.blueGrey.withValues(alpha: 0.45);
+      statusSpans = const [
+        TextSpan(
+          text: 'Пат',
+          style: TextStyle(
+            color: Color(0xFF90CAF9),
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        TextSpan(text: ' — ничья'),
+      ];
     } else if (snap.isCheck) {
-      final side = snap.turn == Side.white ? 'белым' : 'чёрным';
-      statusText = 'Шах $side!';
-      badgeColor = Colors.orangeAccent.withValues(alpha: 0.30);
+      final side = snap.turn == Side.white ? 'ход белых' : 'ход чёрных';
+      statusSpans = [
+        const TextSpan(
+          text: 'Шах',
+          style: TextStyle(
+            color: Color(0xFFFFCA28),
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        TextSpan(text: ' — $side'),
+      ];
     } else if (vm.sessionMode == SessionMode.practice &&
         snap.board.occupied.isEmpty) {
-      statusText = 'Практика: выберите фигуру ниже и поставьте на доску';
+      statusSpans = const [
+        TextSpan(text: 'Практика: выберите фигуру ниже и поставьте на доску'),
+      ];
     } else {
       final side = snap.turn == Side.white ? 'Ход белых' : 'Ход чёрных';
       if (vm.sessionMode == SessionMode.practice && !snap.hasFullRules) {
-        statusText = '$side • Учебный режим фигур';
+        statusSpans = [TextSpan(text: '$side • Учебный режим фигур')];
       } else {
-        statusText = side;
+        statusSpans = [TextSpan(text: side)];
       }
     }
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: badgeColor,
+        color: AppTheme.surfaceElevated,
         borderRadius: BorderRadius.circular(10),
       ),
       child: Row(
@@ -390,9 +424,15 @@ class _TrainerScreenState extends State<TrainerScreen> {
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              statusText,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            child: Text.rich(
+              TextSpan(
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+                children: statusSpans,
+              ),
             ),
           ),
           if (!vm.annotations.isEmpty)

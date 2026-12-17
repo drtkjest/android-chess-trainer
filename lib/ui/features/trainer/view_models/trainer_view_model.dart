@@ -301,6 +301,7 @@ class TrainerViewModel extends ChangeNotifier {
     Square to, {
     AnnotationAuthor author = AnnotationAuthor.trainer,
     ArrowColor? colorOverride,
+    Square? via,
   }) {
     if (author == AnnotationAuthor.student && !_studentArrowsEnabled) return;
     if (from == to) return;
@@ -310,6 +311,7 @@ class TrainerViewModel extends ChangeNotifier {
       to: to,
       color: colorOverride ?? _activeArrowColor,
       author: author,
+      via: via,
     );
     _annotations = _annotations.toggleArrow(arrow);
     notifyListeners();

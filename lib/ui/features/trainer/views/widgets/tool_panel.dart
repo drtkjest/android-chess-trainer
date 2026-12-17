@@ -7,9 +7,9 @@ import '../../../../../domain/models/trainer_mode.dart';
 import '../../../../core/pieces/piece_widget.dart';
 import '../../../../core/theme/app_theme.dart';
 
-/// Trainer toolbar providing mode tabs (Move, Arrows, Marks, Practice Editor)
+/// Collapsible trainer toolbar providing mode tabs (Move, Arrows, Marks, Practice Editor)
 /// and contextual palettes underneath.
-class ToolPanel extends StatelessWidget {
+class ToolPanel extends StatefulWidget {
   const ToolPanel({
     super.key,
     required this.sessionMode,
@@ -59,6 +59,21 @@ class ToolPanel extends StatelessWidget {
   final VoidCallback onToggleStudentArrows;
 
   @override
+  State<ToolPanel> createState() => _ToolPanelState();
+}
+
+class _ToolPanelState extends State<ToolPanel> {
+  bool _collapsed = false;
+
+  void _onTapTab(ToolMode mode) {
+    if (widget.toolMode == mode && _collapsed) {
+      setState(() => _collapsed = false);
+      return;
+    }
+    widget.onSelectToolMode(mode);
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.all(10),
@@ -70,13 +85,22 @@ class ToolPanel extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           _buildToolTabs(),
-          const SizedBox(height: 10),
-          switch (toolMode) {
-            ToolMode.move => _buildMoveControls(),
-            ToolMode.arrow => _buildArrowPalette(),
-            ToolMode.mark => _buildMarkPalette(),
-            ToolMode.edit => _buildPracticeEditorPalette(),
-          },
+          AnimatedCrossFade(
+            duration: const Duration(milliseconds: 180),
+            crossFadeState: _collapsed
+                ? CrossFadeState.showSecond
+                : CrossFadeState.showFirst,
+            firstChild: Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: switch (widget.toolMode) {
+                ToolMode.move => _buildMoveControls(),
+                ToolMode.arrow => _buildArrowPalette(),
+                ToolMode.mark => _buildMarkPalette(),
+                ToolMode.edit => _buildPracticeEditorPalette(),
+              },
+            ),
+            secondChild: const SizedBox.shrink(),
+          ),
         ],
       ),
     );
@@ -87,23 +111,46 @@ class ToolPanel extends StatelessWidget {
       (ToolMode.move, Icons.open_with_rounded, 'Ход'),
       (ToolMode.arrow, Icons.north_east_rounded, 'Стрелки'),
       (ToolMode.mark, Icons.draw_rounded, 'Отметки'),
-      if (sessionMode == SessionMode.practice)
+      if (widget.sessionMode == SessionMode.practice)
         (ToolMode.edit, Icons.grid_view_rounded, 'Фигуры'),
     ];
 
     return Row(
       children: [
         for (int i = 0; i < tabs.length; i++) ...[
-          if (i > 0) const SizedBox(width: 6),
+          if (i > 0) const SizedBox(width: 5),
           Expanded(
             child: _ToolTabButton(
               icon: tabs[i].$2,
               label: tabs[i].$3,
-              selected: toolMode == tabs[i].$1,
-              onTap: () => onSelectToolMode(tabs[i].$1),
+              selected: widget.toolMode == tabs[i].$1,
+              onTap: () => _onTapTab(tabs[i].$1),
             ),
           ),
         ],
+        const SizedBox(width: 4),
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () => setState(() => _collapsed = !_collapsed),
+          child: Tooltip(
+            message: _collapsed ? 'Развернуть панель' : 'Свернуть панель',
+            child: Container(
+              height: 36,
+              width: 34,
+              decoration: BoxDecoration(
+                color: AppTheme.surfaceElevated,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                _collapsed
+                    ? Icons.keyboard_arrow_up_rounded
+                    : Icons.keyboard_arrow_down_rounded,
+                size: 20,
+                color: Colors.white70,
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -117,29 +164,29 @@ class ToolPanel extends StatelessWidget {
         _ActionChipButton(
           icon: Icons.swap_vert_rounded,
           label: 'Перевернуть',
-          onTap: onFlipBoard,
+          onTap: widget.onFlipBoard,
         ),
         _ActionChipButton(
-          icon: showLegalMoveHints
+          icon: widget.showLegalMoveHints
               ? Icons.visibility_rounded
               : Icons.visibility_off_rounded,
           label: 'Подсказки',
-          active: showLegalMoveHints,
-          onTap: onToggleHints,
+          active: widget.showLegalMoveHints,
+          onTap: widget.onToggleHints,
         ),
         _ActionChipButton(
-          icon: studentArrowsEnabled
+          icon: widget.studentArrowsEnabled
               ? Icons.edit_rounded
               : Icons.edit_off_rounded,
           label: 'Стрелки ученика',
-          active: studentArrowsEnabled,
-          onTap: onToggleStudentArrows,
+          active: widget.studentArrowsEnabled,
+          onTap: widget.onToggleStudentArrows,
         ),
-        if (hasAnnotations)
+        if (widget.hasAnnotations)
           _ActionChipButton(
             icon: Icons.layers_clear_rounded,
             label: 'Очистить пометки',
-            onTap: onClearAnnotations,
+            onTap: widget.onClearAnnotations,
           ),
       ],
     );
@@ -154,21 +201,21 @@ class ToolPanel extends StatelessWidget {
           children: [
             for (final color in ArrowColor.values)
               GestureDetector(
-                onTap: () => onSelectArrowColor(color),
+                onTap: () => widget.onSelectArrowColor(color),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 140),
-                  width: 38,
-                  height: 38,
+                  width: 36,
+                  height: 36,
                   decoration: BoxDecoration(
                     color: color.color,
                     shape: BoxShape.circle,
                     border: Border.all(
-                      color: activeArrowColor == color
+                      color: widget.activeArrowColor == color
                           ? Colors.white
                           : Colors.white24,
-                      width: activeArrowColor == color ? 3 : 1.5,
+                      width: widget.activeArrowColor == color ? 3 : 1.5,
                     ),
-                    boxShadow: activeArrowColor == color
+                    boxShadow: widget.activeArrowColor == color
                         ? [
                             BoxShadow(
                               color: color.color.withValues(alpha: 0.55),
@@ -177,23 +224,23 @@ class ToolPanel extends StatelessWidget {
                           ]
                         : null,
                   ),
-                  child: activeArrowColor == color
+                  child: widget.activeArrowColor == color
                       ? const Icon(Icons.check_rounded,
-                          size: 20, color: Colors.white)
+                          size: 19, color: Colors.white)
                       : null,
                 ),
               ),
             IconButton(
               tooltip: 'Очистить стрелки и отметки',
-              onPressed: hasAnnotations ? onClearAnnotations : null,
+              onPressed: widget.hasAnnotations ? widget.onClearAnnotations : null,
               icon: const Icon(Icons.delete_sweep_rounded),
-              color: hasAnnotations ? Colors.redAccent : Colors.white24,
+              color: widget.hasAnnotations ? Colors.redAccent : Colors.white24,
             ),
           ],
         ),
         const SizedBox(height: 6),
         const Text(
-          'Проведите пальцем от клетки к клетке. Повторная стрелка того же цвета удаляется.',
+          'Проведите от клетки к клетке. Для коня стрелка рисуется буквой «Г» по траектории пальца.',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 11, color: Colors.white54),
         ),
@@ -210,71 +257,92 @@ class ToolPanel extends StatelessWidget {
             Expanded(
               child: _MarkButton(
                 label: 'Крестик',
-                selected: activeMarkType == SquareMarkType.cross,
+                selected: widget.activeMarkType == SquareMarkType.cross,
                 preview: const Icon(Icons.close_rounded,
-                    color: Color(0xFF9AA3AF), size: 22),
-                onTap: () => onSelectMarkType(SquareMarkType.cross),
+                    color: Color(0xFF9AA3AF), size: 20),
+                onTap: () => widget.onSelectMarkType(SquareMarkType.cross),
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5),
             Expanded(
               child: _MarkButton(
                 label: 'Нолик',
-                selected: activeMarkType == SquareMarkType.circle,
+                selected: widget.activeMarkType == SquareMarkType.circle,
                 preview: const Icon(Icons.circle_outlined,
-                    color: Color(0xFF9AA3AF), size: 20),
-                onTap: () => onSelectMarkType(SquareMarkType.circle),
+                    color: Color(0xFF9AA3AF), size: 19),
+                onTap: () => widget.onSelectMarkType(SquareMarkType.circle),
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5),
             Expanded(
               child: _MarkButton(
                 label: 'Зелёная',
-                selected: activeMarkType == SquareMarkType.greenFill,
-                preview: Container(
-                  width: 18,
-                  height: 18,
-                  decoration: BoxDecoration(
-                    color: const Color(0xAA2ECC71),
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: Colors.white38),
-                  ),
-                ),
-                onTap: () => onSelectMarkType(SquareMarkType.greenFill),
+                selected: widget.activeMarkType == SquareMarkType.greenFill,
+                preview: _colorSwatch(const Color(0xCC1CE88A)),
+                onTap: () => widget.onSelectMarkType(SquareMarkType.greenFill),
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5),
             Expanded(
               child: _MarkButton(
                 label: 'Красная',
-                selected: activeMarkType == SquareMarkType.redFill,
-                preview: Container(
-                  width: 18,
-                  height: 18,
-                  decoration: BoxDecoration(
-                    color: const Color(0xAAE74C3C),
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: Colors.white38),
-                  ),
-                ),
-                onTap: () => onSelectMarkType(SquareMarkType.redFill),
+                selected: widget.activeMarkType == SquareMarkType.redFill,
+                preview: _colorSwatch(const Color(0xCCEF4444)),
+                onTap: () => widget.onSelectMarkType(SquareMarkType.redFill),
               ),
             ),
-            IconButton(
-              tooltip: 'Очистить пометки',
-              onPressed: hasAnnotations ? onClearAnnotations : null,
-              icon: const Icon(Icons.delete_sweep_rounded),
-              color: hasAnnotations ? Colors.redAccent : Colors.white24,
+            const SizedBox(width: 5),
+            Expanded(
+              child: _MarkButton(
+                label: 'Синяя',
+                selected: widget.activeMarkType == SquareMarkType.blueFill,
+                preview: _colorSwatch(const Color(0xCC3B82F6)),
+                onTap: () => widget.onSelectMarkType(SquareMarkType.blueFill),
+              ),
+            ),
+            const SizedBox(width: 5),
+            Expanded(
+              child: _MarkButton(
+                label: 'Фиол.',
+                selected: widget.activeMarkType == SquareMarkType.purpleFill,
+                preview: _colorSwatch(const Color(0xCCA855F7)),
+                onTap: () => widget.onSelectMarkType(SquareMarkType.purpleFill),
+              ),
             ),
           ],
         ),
         const SizedBox(height: 6),
-        const Text(
-          'Нажмите на клетку, чтобы поставить или снять отметку. Заливку можно сочетать с × и ○.',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 11, color: Colors.white54),
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Нажмите на клетку, чтобы поставить/снять отметку. Заливку можно сочетать с × и ○.',
+                style: TextStyle(fontSize: 11, color: Colors.white54),
+              ),
+            ),
+            if (widget.hasAnnotations)
+              IconButton(
+                tooltip: 'Очистить пометки',
+                onPressed: widget.onClearAnnotations,
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.delete_sweep_rounded, size: 20),
+                color: Colors.redAccent,
+              ),
+          ],
         ),
       ],
+    );
+  }
+
+  Widget _colorSwatch(Color color) {
+    return Container(
+      width: 18,
+      height: 18,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: Colors.white54),
+      ),
     );
   }
 
@@ -308,8 +376,8 @@ class ToolPanel extends StatelessWidget {
             _ActionChipButton(
               icon: Icons.cleaning_services_rounded,
               label: 'Ластик',
-              active: selectedEditorPiece == null,
-              onTap: () => onSelectEditorPiece(null),
+              active: widget.selectedEditorPiece == null,
+              onTap: () => widget.onSelectEditorPiece(null),
             ),
             const SizedBox(width: 6),
             Expanded(
@@ -326,8 +394,8 @@ class ToolPanel extends StatelessWidget {
                   ButtonSegment(value: Side.white, label: Text('Ход белых')),
                   ButtonSegment(value: Side.black, label: Text('Ход чёрных')),
                 ],
-                selected: {currentTurn},
-                onSelectionChanged: (set) => onSetPracticeTurn(set.first),
+                selected: {widget.currentTurn},
+                onSelectionChanged: (set) => widget.onSetPracticeTurn(set.first),
               ),
             ),
           ],
@@ -337,7 +405,7 @@ class ToolPanel extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
             TextButton.icon(
-              onPressed: onClearBoard,
+              onPressed: widget.onClearBoard,
               icon: const Icon(Icons.delete_outline_rounded, size: 16),
               label: const Text('Очистить поле', style: TextStyle(fontSize: 12)),
               style: TextButton.styleFrom(
@@ -346,7 +414,7 @@ class ToolPanel extends StatelessWidget {
               ),
             ),
             TextButton.icon(
-              onPressed: onFillStandardBoard,
+              onPressed: widget.onFillStandardBoard,
               icon: const Icon(Icons.restart_alt_rounded, size: 16),
               label: const Text('Начальная позиция', style: TextStyle(fontSize: 12)),
               style: TextButton.styleFrom(
@@ -366,24 +434,24 @@ class ToolPanel extends StatelessWidget {
         for (final piece in pieces)
           Expanded(
             child: GestureDetector(
-              onTap: () => onSelectEditorPiece(piece),
+              onTap: () => widget.onSelectEditorPiece(piece),
               child: Container(
                 height: 44,
                 margin: const EdgeInsets.symmetric(horizontal: 2),
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
-                  color: selectedEditorPiece == piece
+                  color: widget.selectedEditorPiece == piece
                       ? AppTheme.accent.withValues(alpha: 0.28)
                       : AppTheme.surfaceElevated,
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
-                    color: selectedEditorPiece == piece
+                    color: widget.selectedEditorPiece == piece
                         ? AppTheme.accent
                         : Colors.transparent,
                     width: 1.8,
                   ),
                 ),
-                child: ChessPieceWidget(piece: piece, pack: piecePack),
+                child: ChessPieceWidget(piece: piece, pack: widget.piecePack),
               ),
             ),
           ),
@@ -412,7 +480,7 @@ class _ToolTabButton extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 5),
         decoration: BoxDecoration(
           color: selected
               ? AppTheme.accent.withValues(alpha: 0.24)
@@ -428,7 +496,7 @@ class _ToolTabButton extends StatelessWidget {
           children: [
             Icon(
               icon,
-              size: 16,
+              size: 15,
               color: selected ? AppTheme.accent : Colors.white70,
             ),
             const SizedBox(width: 4),
@@ -469,7 +537,7 @@ class _MarkButton extends StatelessWidget {
       borderRadius: BorderRadius.circular(10),
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
         decoration: BoxDecoration(
           color: selected
               ? AppTheme.accent.withValues(alpha: 0.24)
@@ -483,10 +551,11 @@ class _MarkButton extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            SizedBox(height: 22, child: Center(child: preview)),
+            SizedBox(height: 20, child: Center(child: preview)),
             const SizedBox(height: 2),
             Text(
               label,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 10,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,

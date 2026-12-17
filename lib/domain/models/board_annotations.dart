@@ -18,6 +18,9 @@ enum ArrowColor {
 }
 
 /// A directional arrow drawn between two distinct squares.
+///
+/// For knight moves (1×2 or 2×1), [via] stores the orthogonal corner square
+/// so the arrow renders as a clean L-shape following the trainer's drag path.
 @immutable
 class BoardArrow {
   const BoardArrow({
@@ -25,12 +28,35 @@ class BoardArrow {
     required this.to,
     required this.color,
     this.author = AnnotationAuthor.trainer,
+    this.via,
   });
 
   final Square from;
   final Square to;
   final ArrowColor color;
   final AnnotationAuthor author;
+
+  /// Optional elbow square for L-shaped knight arrows.
+  final Square? via;
+
+  bool get isKnightJump {
+    final df = (to.file.value - from.file.value).abs();
+    final dr = (to.rank.value - from.rank.value).abs();
+    return (df == 1 && dr == 2) || (df == 2 && dr == 1);
+  }
+
+  /// Resolves the elbow square for an L-shaped knight arrow (uses [via] if set,
+  /// otherwise defaults to the longer leg first).
+  Square? get resolvedElbow {
+    if (!isKnightJump) return via;
+    if (via != null) return via;
+    final df = (to.file.value - from.file.value).abs();
+    final dr = (to.rank.value - from.rank.value).abs();
+    if (dr > df) {
+      return Square.fromCoords(from.file, to.rank);
+    }
+    return Square.fromCoords(to.file, from.rank);
+  }
 
   bool sameVector(BoardArrow other) => from == other.from && to == other.to;
 
@@ -41,6 +67,7 @@ class BoardArrow {
         'to': to.name,
         'color': color.name,
         'author': author.name,
+        if (via != null) 'via': via!.name,
       };
 
   static BoardArrow? fromJson(Map<String, dynamic> json) {
@@ -55,7 +82,14 @@ class BoardArrow {
       (a) => a.name == json['author'],
       orElse: () => AnnotationAuthor.trainer,
     );
-    return BoardArrow(from: from, to: to, color: color, author: author);
+    final via = Square.parse(json['via'] as String? ?? '');
+    return BoardArrow(
+      from: from,
+      to: to,
+      color: color,
+      author: author,
+      via: via,
+    );
   }
 
   @override
@@ -65,10 +99,11 @@ class BoardArrow {
           other.from == from &&
           other.to == to &&
           other.color == color &&
-          other.author == author;
+          other.author == author &&
+          other.via == via;
 
   @override
-  int get hashCode => Object.hash(from, to, color, author);
+  int get hashCode => Object.hash(from, to, color, author, via);
 }
 
 /// Types of square marks available to the trainer.
@@ -79,17 +114,27 @@ enum SquareMarkType {
   /// Circle / O symbol.
   circle('Нолик'),
 
-  /// Translucent green square highlight.
+  /// Translucent mint-green square highlight.
   greenFill('Зелёная'),
 
   /// Translucent red square highlight.
-  redFill('Красная');
+  redFill('Красная'),
+
+  /// Translucent blue square highlight.
+  blueFill('Синяя'),
+
+  /// Translucent purple square highlight.
+  purpleFill('Фиолетовая');
 
   const SquareMarkType(this.label);
 
   final String label;
 
-  bool get isFill => this == greenFill || this == redFill;
+  bool get isFill =>
+      this == greenFill ||
+      this == redFill ||
+      this == blueFill ||
+      this == purpleFill;
   bool get isSymbol => this == cross || this == circle;
 }
 
@@ -173,11 +218,13 @@ class BoardAnnotations {
 
     if (existingIdx != -1) {
       final existing = nextArrows[existingIdx];
-      if (existing.color == arrow.color && existing.author == arrow.author) {
+      if (existing.color == arrow.color &&
+          existing.author == arrow.author &&
+          existing.resolvedElbow == arrow.resolvedElbow) {
         // Drawing the exact same arrow removes it.
         nextArrows.removeAt(existingIdx);
       } else {
-        // Different color or author replaces the arrow on this vector so they never stack.
+        // Different color, author, or L-bend replaces the arrow on this vector so they never stack.
         nextArrows[existingIdx] = arrow;
       }
     } else {
