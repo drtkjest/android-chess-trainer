@@ -212,8 +212,8 @@ class BoardOverlayPainter extends CustomPainter {
     }
   }
 
-  /// Draws a clean L-shaped arrow (`from -> elbow -> to`) with a rounded 90° corner
-  /// and crisp triangular arrowhead.
+  /// Draws a clean unified L-shaped arrow (`from -> elbow -> to`) with rounded
+  /// 90° corners and a crisp solid thin black outline around the entire shape.
   void _drawLShapedArrow(
     Canvas canvas,
     BoardArrow arrow,
@@ -231,68 +231,70 @@ class BoardOverlayPainter extends CustomPainter {
 
     final dir1 = seg1 / seg1.distance;
     final dir2 = seg2 / seg2.distance;
+    final perp1 = Offset(-dir1.dy, dir1.dx);
     final perp2 = Offset(-dir2.dy, dir2.dx);
 
     final start = p0 + dir1 * (sqSize * 0.16);
     final tip = p2 - dir2 * (sqSize * 0.10);
 
     final headLength = sqSize * 0.36;
-    final headHalfWidth = sqSize * 0.24;
-    final shaftWidth = sqSize * 0.19;
-    final shaftEnd = tip - dir2 * (headLength * 0.85);
-
-    // Rounded corner control points around the elbow.
-    final cornerRadius = math.min(
-      sqSize * 0.24,
-      math.min((corner - start).distance * 0.45, (shaftEnd - corner).distance * 0.45),
-    );
-    final beforeCorner = corner - dir1 * cornerRadius;
-    final afterCorner = corner + dir2 * cornerRadius;
-
-    final shaftPath = Path()
-      ..moveTo(start.dx, start.dy)
-      ..lineTo(beforeCorner.dx, beforeCorner.dy)
-      ..quadraticBezierTo(corner.dx, corner.dy, afterCorner.dx, afterCorner.dy)
-      ..lineTo(shaftEnd.dx, shaftEnd.dy);
-
+    final headHalfW = sqSize * 0.24;
+    final halfW = sqSize * 0.095;
     final headBase = tip - dir2 * headLength;
-    final headPath = Path()
-      ..moveTo(tip.dx, tip.dy)
-      ..lineTo(headBase.dx + perp2.dx * headHalfWidth,
-          headBase.dy + perp2.dy * headHalfWidth)
-      ..lineTo(headBase.dx - perp2.dx * headHalfWidth,
-          headBase.dy - perp2.dy * headHalfWidth)
+
+    // Exact 90-degree rail intersection points for the +perp and -perp sides.
+    final iPlus = corner + perp1 * halfW + perp2 * halfW;
+    final iMinus = corner - perp1 * halfW - perp2 * halfW;
+
+    final plusIsOuter = (perp2.dx * dir1.dx + perp2.dy * dir1.dy) > 0;
+    final rawRPlus = plusIsOuter ? sqSize * 0.24 : sqSize * 0.08;
+    final rawRMinus = plusIsOuter ? sqSize * 0.08 : sqSize * 0.24;
+
+    final startPlus = start + perp1 * halfW;
+    final startMinus = start - perp1 * halfW;
+    final headPlus = headBase + perp2 * halfW;
+    final headMinus = headBase - perp2 * halfW;
+
+    final rPlus = math.min(
+      rawRPlus,
+      math.min((iPlus - startPlus).distance * 0.45, (headPlus - iPlus).distance * 0.45),
+    );
+    final rMinus = math.min(
+      rawRMinus,
+      math.min((iMinus - startMinus).distance * 0.45, (headMinus - iMinus).distance * 0.45),
+    );
+
+    final path = Path()
+      ..moveTo(startPlus.dx, startPlus.dy)
+      ..lineTo((iPlus - dir1 * rPlus).dx, (iPlus - dir1 * rPlus).dy)
+      ..quadraticBezierTo(
+        iPlus.dx,
+        iPlus.dy,
+        (iPlus + dir2 * rPlus).dx,
+        (iPlus + dir2 * rPlus).dy,
+      )
+      ..lineTo(headPlus.dx, headPlus.dy)
+      ..lineTo(
+        headBase.dx + perp2.dx * headHalfW,
+        headBase.dy + perp2.dy * headHalfW,
+      )
+      ..lineTo(tip.dx, tip.dy)
+      ..lineTo(
+        headBase.dx - perp2.dx * headHalfW,
+        headBase.dy - perp2.dy * headHalfW,
+      )
+      ..lineTo(headMinus.dx, headMinus.dy)
+      ..lineTo((iMinus + dir2 * rMinus).dx, (iMinus + dir2 * rMinus).dy)
+      ..quadraticBezierTo(
+        iMinus.dx,
+        iMinus.dy,
+        (iMinus - dir1 * rMinus).dx,
+        (iMinus - dir1 * rMinus).dy,
+      )
+      ..lineTo(startMinus.dx, startMinus.dy)
       ..close();
 
-    // Draw dark halo behind the shaft + head for crisp separation.
-    final haloShaft = Paint()
-      ..color = Colors.black.withValues(alpha: opacity * 0.42)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = shaftWidth + 3.5
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-
-    final haloHead = Paint()
-      ..color = Colors.black.withValues(alpha: opacity * 0.42)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.5
-      ..strokeJoin = StrokeJoin.round;
-
-    final colorShaft = Paint()
-      ..color = arrow.color.color.withValues(alpha: opacity)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = shaftWidth
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-
-    final colorHead = Paint()
-      ..color = arrow.color.color.withValues(alpha: opacity)
-      ..style = PaintingStyle.fill;
-
-    canvas.drawPath(shaftPath, haloShaft);
-    canvas.drawPath(headPath, haloHead);
-    canvas.drawPath(shaftPath, colorShaft);
-    canvas.drawPath(headPath, colorHead);
+    _paintUnifiedArrowPath(canvas, path, arrow.color.color, opacity);
   }
 
   void _drawStraightArrow(
@@ -336,18 +338,30 @@ class BoardOverlayPainter extends CustomPainter {
           start.dy - perp.dy * shaftHalfWidth)
       ..close();
 
-    final outlinePaint = Paint()
-      ..color = Colors.black.withValues(alpha: opacity * 0.45)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.0
-      ..strokeJoin = StrokeJoin.round;
+    _paintUnifiedArrowPath(canvas, path, arrow.color.color, opacity);
+  }
 
+  /// Paints the arrow fill followed by a crisp, solid, thin black perimeter border
+  /// for maximum contrast on both light and dark squares.
+  void _paintUnifiedArrowPath(
+    Canvas canvas,
+    Path path,
+    Color arrowColor,
+    double opacity,
+  ) {
     final fillPaint = Paint()
-      ..color = arrow.color.color.withValues(alpha: opacity)
+      ..color = arrowColor.withValues(alpha: opacity)
       ..style = PaintingStyle.fill;
 
-    canvas.drawPath(path, outlinePaint);
+    final borderPaint = Paint()
+      ..color = const Color(0xFF0A0A0A).withValues(alpha: opacity >= 0.85 ? 1.0 : 0.72)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.65
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+
     canvas.drawPath(path, fillPaint);
+    canvas.drawPath(path, borderPaint);
   }
 
   void _drawCross(Canvas canvas, Rect rect, double sqSize) {
