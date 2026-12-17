@@ -27,3 +27,14 @@ enum AnnotationAuthor {
   trainer,
   student,
 }
+
+/// Which side the connected student is allowed to move on the board.
+enum StudentSide {
+  black('Чёрные'),
+  white('Белые'),
+  both('Любой');
+
+  const StudentSide(this.label);
+
+  final String label;
+}

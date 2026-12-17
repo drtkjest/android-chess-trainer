@@ -1,13 +1,16 @@
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../../../data/services/lan_server_service.dart';
+import '../../../../data/services/student_web_client.dart';
 import '../../../../domain/models/board_annotations.dart';
 import '../../../../domain/models/piece_pack.dart';
 import '../../../../domain/models/session_snapshot.dart';
 import '../../../../domain/models/trainer_mode.dart';
 import '../../../../domain/services/chess_rules_service.dart';
+import '../../../core/pieces/classic_piece_svgs.dart';
 
-/// Result of attempting a move from UI interaction.
+/// Result of attempting to play a move from UI interaction.
 enum MoveAttemptOutcome {
   moved,
   needsPromotion,
@@ -16,7 +19,8 @@ enum MoveAttemptOutcome {
 }
 
 /// Manages all state for the Chess Trainer screen (Match & Practice modes,
-/// replay history vs real undo, non-overlapping arrows, marks, and editor).
+/// replay history vs real undo, non-overlapping arrows, marks, editor,
+/// and embedded LAN WebSocket synchronization with the student browser).
 class TrainerViewModel extends ChangeNotifier {
   TrainerViewModel({
     ChessRulesService rulesService = const ChessRulesService(),
@@ -33,6 +37,7 @@ class TrainerViewModel extends ChangeNotifier {
   Side _boardOrientation = Side.white;
   bool _showLegalMoveHints = true;
   bool _studentArrowsEnabled = true;
+  StudentSide _studentSide = StudentSide.black;
 
   List<SessionSnapshot> _history = [];
   int _viewIndex = 0;
@@ -46,6 +51,13 @@ class TrainerViewModel extends ChangeNotifier {
 
   PiecePack _piecePack = PiecePack.classic;
 
+  // --- Embedded LAN Server state ---
+  LanServerService? _lanServer;
+  int _connectedStudentsCount = 0;
+  List<LanEndpoint> _serverEndpoints = const [];
+  LanEndpoint? _selectedEndpoint;
+  String? _serverError;
+
   // --- Getters ---
 
   SessionMode get sessionMode => _sessionMode;
@@ -53,6 +65,13 @@ class TrainerViewModel extends ChangeNotifier {
   Side get boardOrientation => _boardOrientation;
   bool get showLegalMoveHints => _showLegalMoveHints;
   bool get studentArrowsEnabled => _studentArrowsEnabled;
+  StudentSide get studentSide => _studentSide;
+
+  bool get isServerRunning => _lanServer?.isRunning ?? false;
+  int get connectedStudentsCount => _connectedStudentsCount;
+  List<LanEndpoint> get serverEndpoints => List.unmodifiable(_serverEndpoints);
+  LanEndpoint? get selectedEndpoint => _selectedEndpoint;
+  String? get serverError => _serverError;
 
   List<SessionSnapshot> get history => List.unmodifiable(_history);
   int get viewIndex => _viewIndex;
@@ -82,6 +101,146 @@ class TrainerViewModel extends ChangeNotifier {
     return _rules.legalDestinationsFor(currentSnapshot, _selectedSquare!);
   }
 
+  /// Notifies local Flutter listeners AND broadcasts the latest board/annotations
+  /// state to any connected student browsers over WebSocket.
+  void _emitAndSync() {
+    notifyListeners();
+    _lanServer?.broadcastState();
+  }
+
+  // --- LAN Server lifecycle ---
+
+  Future<void> startLanServer({int preferredPort = 8080}) async {
+    _serverError = null;
+    try {
+      _lanServer ??= LanServerService(
+        htmlBuilder: StudentWebClient.buildHtml,
+        pieceSvgProvider: _providePieceSvg,
+        statePayloadProvider: toSyncPayload,
+        onClientMessage: _handleStudentMessage,
+        onClientCountChanged: (count) {
+          _connectedStudentsCount = count;
+          notifyListeners();
+        },
+      );
+
+      final endpoints = await _lanServer!.start(preferredPort: preferredPort);
+      _serverEndpoints = endpoints;
+      _selectedEndpoint = endpoints.isNotEmpty ? endpoints.first : null;
+      _emitAndSync();
+    } catch (e) {
+      _serverError = 'Не удалось запустить сервер: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshServerEndpoints() async {
+    if (_lanServer == null || !_lanServer!.isRunning) return;
+    _serverError = null;
+    final endpoints = await _lanServer!.refreshEndpoints();
+    _serverEndpoints = endpoints;
+    if (endpoints.isEmpty) {
+      _selectedEndpoint = null;
+    } else if (_selectedEndpoint == null ||
+        !endpoints.any((e) => e.url == _selectedEndpoint!.url)) {
+      _selectedEndpoint = endpoints.first;
+    }
+    notifyListeners();
+  }
+
+  void selectEndpoint(LanEndpoint endpoint) {
+    _selectedEndpoint = endpoint;
+    notifyListeners();
+  }
+
+  Future<void> stopLanServer() async {
+    await _lanServer?.stop();
+    _serverEndpoints = const [];
+    _selectedEndpoint = null;
+    _connectedStudentsCount = 0;
+    _serverError = null;
+    notifyListeners();
+  }
+
+  void setStudentSide(StudentSide side) {
+    if (_studentSide == side) return;
+    _studentSide = side;
+    _emitAndSync();
+  }
+
+  String? _providePieceSvg(String pieceCode) {
+    const validCodes = {
+      'wK', 'wQ', 'wR', 'wB', 'wN', 'wP',
+      'bK', 'bQ', 'bR', 'bB', 'bN', 'bP',
+    };
+    if (!validCodes.contains(pieceCode)) return null;
+    return BuiltInPieceSvgs.svgFor(
+      pieceCode,
+      highContrast: _piecePack.source == PiecePackSource.builtInContrast,
+    );
+  }
+
+  void _handleStudentMessage(StudentClientMessage message) {
+    switch (message.type) {
+      case 'move':
+        _handleStudentMove(message.payload);
+      case 'arrow':
+        _handleStudentArrow(message.payload);
+      case 'clear_student_arrows':
+        clearStudentArrows();
+    }
+  }
+
+  void _handleStudentMove(Map<String, dynamic> payload) {
+    if (isViewingHistory) return;
+    final from = Square.parse(payload['from'] as String? ?? '');
+    final to = Square.parse(payload['to'] as String? ?? '');
+    if (from == null || to == null) return;
+
+    final piece = currentSnapshot.board.pieceAt(from);
+    if (piece == null) return;
+
+    // Enforce assigned student side.
+    if (_studentSide == StudentSide.white && piece.color != Side.white) return;
+    if (_studentSide == StudentSide.black && piece.color != Side.black) return;
+
+    Role? promotion;
+    final promoName = payload['promotion'] as String?;
+    if (promoName != null) {
+      promotion = switch (promoName) {
+        'queen' => Role.queen,
+        'rook' => Role.rook,
+        'bishop' => Role.bishop,
+        'knight' => Role.knight,
+        _ => null,
+      };
+    }
+
+    tryMove(from, to, promotion: promotion);
+  }
+
+  void _handleStudentArrow(Map<String, dynamic> payload) {
+    if (!_studentArrowsEnabled) return;
+    final from = Square.parse(payload['from'] as String? ?? '');
+    final to = Square.parse(payload['to'] as String? ?? '');
+    if (from == null || to == null || from == to) return;
+
+    final colorName = payload['color'] as String?;
+    final color = ArrowColor.values.firstWhere(
+      (c) => c.name == colorName,
+      orElse: () => ArrowColor.blue,
+    );
+    final via = Square.parse(payload['via'] as String? ?? '');
+
+    toggleArrow(
+      from,
+      to,
+      author: AnnotationAuthor.student,
+      colorOverride: color,
+      via: via,
+    );
+  }
+
   // --- Mode switching ---
 
   void switchSessionMode(SessionMode mode) {
@@ -101,19 +260,21 @@ class TrainerViewModel extends ChangeNotifier {
     if (mode == SessionMode.match) {
       _history = [_rules.createInitialMatch()];
       _toolMode = ToolMode.move;
+      if (_studentSide == StudentSide.both) {
+        _studentSide = StudentSide.black;
+      }
     } else {
-      // Practice starts with an empty board and the piece editor ready!
       _history = [_rules.createEmptyPractice(turn: Side.white)];
       _toolMode = ToolMode.edit;
       _selectedEditorPiece = Piece.whiteQueen;
+      _studentSide = StudentSide.both;
     }
     _viewIndex = 0;
 
-    if (notify) notifyListeners();
+    if (notify) _emitAndSync();
   }
 
   void setToolMode(ToolMode mode) {
-    // Editor is only available in Practice mode.
     if (mode == ToolMode.edit && _sessionMode != SessionMode.practice) {
       return;
     }
@@ -130,25 +291,22 @@ class TrainerViewModel extends ChangeNotifier {
 
   void toggleLegalMoveHints() {
     _showLegalMoveHints = !_showLegalMoveHints;
-    notifyListeners();
+    _emitAndSync();
   }
 
   void toggleStudentArrowsEnabled() {
     _studentArrowsEnabled = !_studentArrowsEnabled;
-    notifyListeners();
+    _emitAndSync();
   }
 
   void setPiecePack(PiecePack pack) {
     if (_piecePack.id == pack.id) return;
     _piecePack = pack;
-    notifyListeners();
+    _emitAndSync();
   }
 
   // --- Moving pieces ---
 
-  /// Handles tapping a square while in [ToolMode.move].
-  /// Returns `(outcome, from, to)` if a move was attempted so UI can show
-  /// a promotion dialog when [MoveAttemptOutcome.needsPromotion] is returned.
   (MoveAttemptOutcome, Square?, Square?) tapSquareForMove(Square square) {
     if (isViewingHistory) {
       return (MoveAttemptOutcome.blockedByHistoryView, null, null);
@@ -166,7 +324,6 @@ class TrainerViewModel extends ChangeNotifier {
       return (MoveAttemptOutcome.illegal, null, null);
     }
 
-    // Tapping the same square deselects it.
     if (_selectedSquare == square) {
       _selectedSquare = null;
       notifyListeners();
@@ -184,7 +341,6 @@ class TrainerViewModel extends ChangeNotifier {
       return (outcome, from, square);
     }
 
-    // Tapping another movable piece switches selection smoothly.
     if (tappedPiece != null &&
         _rules.legalDestinationsFor(snapshot, square).isNotEmpty) {
       _selectedSquare = square;
@@ -197,7 +353,6 @@ class TrainerViewModel extends ChangeNotifier {
     return (MoveAttemptOutcome.illegal, null, null);
   }
 
-  /// Attempts to move from [from] to [to] (used by both drag-and-drop and tap).
   MoveAttemptOutcome tryMove(Square from, Square to, {Role? promotion}) {
     if (isViewingHistory) {
       return MoveAttemptOutcome.blockedByHistoryView;
@@ -216,9 +371,8 @@ class TrainerViewModel extends ChangeNotifier {
     _history = [..._history, next];
     _viewIndex = _history.length - 1;
     _selectedSquare = null;
-    // Clear previous move's arrows/marks cleanly when a new move is played.
     _annotations = const BoardAnnotations();
-    notifyListeners();
+    _emitAndSync();
     return MoveAttemptOutcome.moved;
   }
 
@@ -228,28 +382,28 @@ class TrainerViewModel extends ChangeNotifier {
     if (_viewIndex == 0) return;
     _viewIndex = 0;
     _selectedSquare = null;
-    notifyListeners();
+    _emitAndSync();
   }
 
   void stepBack() {
     if (!canStepBack) return;
     _viewIndex--;
     _selectedSquare = null;
-    notifyListeners();
+    _emitAndSync();
   }
 
   void stepForward() {
     if (!canStepForward) return;
     _viewIndex++;
     _selectedSquare = null;
-    notifyListeners();
+    _emitAndSync();
   }
 
   void goToLatest() {
     if (!isViewingHistory) return;
     _viewIndex = _history.length - 1;
     _selectedSquare = null;
-    notifyListeners();
+    _emitAndSync();
   }
 
   void jumpToIndex(int index) {
@@ -257,27 +411,24 @@ class TrainerViewModel extends ChangeNotifier {
     if (clamped == _viewIndex) return;
     _viewIndex = clamped;
     _selectedSquare = null;
-    notifyListeners();
+    _emitAndSync();
   }
 
-  /// Completely removes the last move from history (takeback so player can re-move).
   void undoLastMove() {
     if (!canUndo) return;
     _history = _history.sublist(0, _history.length - 1);
     _viewIndex = _history.length - 1;
     _selectedSquare = null;
     _annotations = const BoardAnnotations();
-    notifyListeners();
+    _emitAndSync();
   }
 
-  /// Truncates all moves after [viewIndex], letting the game continue from
-  /// the currently inspected historical position.
   void continueFromViewedPosition() {
     if (!isViewingHistory) return;
     _history = _history.sublist(0, _viewIndex + 1);
     _selectedSquare = null;
     _annotations = const BoardAnnotations();
-    notifyListeners();
+    _emitAndSync();
   }
 
   // --- Arrows & Marks ---
@@ -314,23 +465,23 @@ class TrainerViewModel extends ChangeNotifier {
       via: via,
     );
     _annotations = _annotations.toggleArrow(arrow);
-    notifyListeners();
+    _emitAndSync();
   }
 
   void toggleMark(Square square) {
     _annotations = _annotations.toggleMark(square, _activeMarkType);
-    notifyListeners();
+    _emitAndSync();
   }
 
   void clearAllAnnotations() {
     if (_annotations.isEmpty) return;
     _annotations = _annotations.clearAll();
-    notifyListeners();
+    _emitAndSync();
   }
 
   void clearStudentArrows() {
     _annotations = _annotations.clearByAuthor(AnnotationAuthor.student);
-    notifyListeners();
+    _emitAndSync();
   }
 
   // --- Practice Board Editor ---
@@ -344,7 +495,6 @@ class TrainerViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Places or toggles [selectedEditorPiece] (or erases if `null`) at [square].
   void applyEditorTap(Square square) {
     if (_sessionMode != SessionMode.practice) return;
     final board = currentSnapshot.board;
@@ -361,7 +511,6 @@ class TrainerViewModel extends ChangeNotifier {
     _replacePracticePosition(nextBoard, currentSnapshot.turn);
   }
 
-  /// Moves a piece freely to another square during Practice editing.
   void movePieceFreely(Square from, Square? to) {
     if (_sessionMode != SessionMode.practice) return;
     final board = currentSnapshot.board;
@@ -375,22 +524,18 @@ class TrainerViewModel extends ChangeNotifier {
     _replacePracticePosition(nextBoard, currentSnapshot.turn);
   }
 
-  /// Switches active side to move (Белые / Чёрные) in Practice mode.
   void setPracticeTurn(Side side) {
     if (_sessionMode != SessionMode.practice) return;
     if (currentSnapshot.turn == side) return;
     _replacePracticePosition(currentSnapshot.board, side);
   }
 
-  /// Clears all pieces on the Practice board.
   void clearPracticeBoard() {
     if (_sessionMode != SessionMode.practice) return;
-    _replacePracticePosition(Board.empty, Side.white);
     _annotations = const BoardAnnotations();
-    notifyListeners();
+    _replacePracticePosition(Board.empty, Side.white);
   }
 
-  /// Fills the Practice board with the standard 32 starting pieces.
   void fillStandardPracticeBoard() {
     if (_sessionMode != SessionMode.practice) return;
     _replacePracticePosition(Board.standard, Side.white);
@@ -401,18 +546,48 @@ class TrainerViewModel extends ChangeNotifier {
     _history = [snapshot];
     _viewIndex = 0;
     _selectedSquare = null;
-    notifyListeners();
+    _emitAndSync();
   }
 
-  // --- Network sync snapshot (ready for Stage 3 LAN WebSocket server) ---
+  // --- Network sync snapshot ---
 
-  Map<String, dynamic> toSyncPayload() => {
-        'mode': _sessionMode.name,
-        'snapshot': currentSnapshot.toJson(),
-        'viewIndex': _viewIndex,
-        'totalSteps': _history.length,
-        'isViewingHistory': isViewingHistory,
-        'annotations': _annotations.toJson(),
-        'studentArrowsEnabled': _studentArrowsEnabled,
-      };
+  Map<String, dynamic> toSyncPayload() {
+    final snap = currentSnapshot;
+    final checkedKing = snap.isCheck ? snap.board.kingOf(snap.turn) : null;
+
+    // Precompute legal destinations for all pieces so the lightweight student
+    // browser gets identical rules (both full chess and kingless practice drills).
+    final legalMovesMap = <String, List<String>>{};
+    if (!isViewingHistory) {
+      for (final (sq, _) in snap.board.pieces) {
+        final dests = _rules.legalDestinationsFor(snap, sq);
+        if (dests.isNotEmpty) {
+          legalMovesMap[sq.name] = dests.map((d) => d.name).toList();
+        }
+      }
+    }
+
+    return {
+      'mode': _sessionMode.name,
+      'studentSide': _studentSide.name,
+      'piecePackId': _piecePack.id,
+      'snapshot': {
+        ...snap.toJson(),
+        if (checkedKing != null) 'checkedKing': checkedKing.name,
+      },
+      'legalMoves': legalMovesMap,
+      'showLegalMoveHints': _showLegalMoveHints,
+      'viewIndex': _viewIndex,
+      'totalSteps': _history.length,
+      'isViewingHistory': isViewingHistory,
+      'annotations': _annotations.toJson(),
+      'studentArrowsEnabled': _studentArrowsEnabled,
+    };
+  }
+
+  @override
+  void dispose() {
+    _lanServer?.stop();
+    super.dispose();
+  }
 }

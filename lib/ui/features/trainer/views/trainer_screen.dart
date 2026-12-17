@@ -9,6 +9,7 @@ import '../../../core/theme/app_theme.dart';
 import '../view_models/trainer_view_model.dart';
 import 'widgets/chess_board_widget.dart';
 import 'widgets/history_bar.dart';
+import 'widgets/lan_session_sheet.dart';
 import 'widgets/tool_panel.dart';
 
 /// Main screen for the Chess Trainer app supporting both Match and Practice modes.
@@ -97,6 +98,18 @@ class _TrainerScreenState extends State<TrainerScreen> {
           duration: Duration(seconds: 2),
         ),
       );
+  }
+
+  void _openLanSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.surfaceBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (_) => LanSessionSheet(viewModel: vm),
+    );
   }
 
   void _openSettingsSheet() {
@@ -258,6 +271,53 @@ class _TrainerScreenState extends State<TrainerScreen> {
               onSelectionChanged: (set) => vm.switchSessionMode(set.first),
             ),
             actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 2),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: _openLanSheet,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: vm.isServerRunning
+                          ? AppTheme.accent.withValues(alpha: 0.22)
+                          : AppTheme.surfaceElevated,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: vm.isServerRunning
+                            ? AppTheme.accent
+                            : Colors.white12,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.wifi_tethering_rounded,
+                          size: 18,
+                          color: vm.isServerRunning
+                              ? AppTheme.accent
+                              : Colors.white70,
+                        ),
+                        if (vm.isServerRunning) ...[
+                          const SizedBox(width: 4),
+                          Text(
+                            '${vm.connectedStudentsCount}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
               IconButton(
                 tooltip: 'Настройки',
                 icon: const Icon(Icons.tune_rounded),
